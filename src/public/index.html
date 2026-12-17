@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Frontline Commanders</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@400;600;700&family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⭐</text></svg>">
+</head>
+<body>
+<canvas id="map"></canvas>
+
+<!-- ===== MENU ===== -->
+<div id="menu" class="screen">
+  <div class="menu-bg"></div>
+  <div class="menu-card">
+    <div class="logo"><span class="l1">FRONTLINE</span><span class="l2">COMMANDERS</span></div>
+    <div class="tag">Paint the world in your colors. Loot their treasuries. Trust no one.</div>
+    <label class="lbl">Your title</label>
+    <input id="name" maxlength="24" placeholder="Generalissimo Nobody">
+    <label class="lbl">Doctrine</label>
+    <div id="doctrines" class="doctrines"></div>
+    <div class="row">
+      <label class="lbl inline">AI nations <b id="botsv">40</b></label>
+      <input id="bots" type="range" min="2" max="80" value="40">
+    </div>
+    <div class="btns">
+      <button id="solo" class="btn gold">▶ Play solo vs AI</button>
+      <button id="host" class="btn">Host room for friends</button>
+      <div class="join"><input id="code" maxlength="5" placeholder="CODE"><button id="joinb" class="btn">Join</button></div>
+    </div>
+    <div id="menuerr" class="err"></div>
+    <div class="foot"><a href="#" id="howto">How to play</a> · <a href="CREDITS.md" target="_blank" id="credits">Credits</a></div>
+  </div>
+</div>
+
+<!-- ===== LOBBY ===== -->
+<div id="lobby" class="screen hidden">
+  <div class="menu-card">
+    <div class="logo small"><span class="l1">WAR ROOM</span></div>
+    <div class="codebox">Room code <b id="lcode">-----</b> <button id="copylink" class="btn tiny">Copy invite link</button></div>
+    <div id="lplayers" class="lplayers"></div>
+    <div id="lhost" class="row">
+      <label class="lbl inline">AI nations <b id="lbotsv">30</b></label>
+      <input id="lbots" type="range" min="0" max="72" value="30">
+    </div>
+    <button id="lstart" class="btn gold">Start the war</button>
+    <div id="lwait" class="tag hidden">Waiting for the host to start…</div>
+  </div>
+</div>
+
+<!-- ===== HUD ===== -->
+<div id="hud" class="hidden">
+  <div id="leader" class="panel">
+    <div class="lrow"><div id="lflag" class="flag"></div><div><div id="lname" class="lname">-</div><div id="lrank" class="lrank">Private</div></div></div>
+    <div class="xpbar"><div id="xpfill"></div><span id="xptext"></span></div>
+    <div class="stats">
+      <div class="stat"><span class="k">Army</span><span id="troops" class="v">0</span><div class="mini"><div id="troopfill"></div></div><span id="pop" class="sub"></span></div>
+      <div class="stat"><span class="k">Territory</span><span id="land" class="v">0</span><span id="share" class="sub"></span></div>
+      <div class="stat"><span class="k">Towns · Banks · Ports</span><span id="towns" class="v">0</span></div>
+    </div>
+    <div class="meter"><span class="k" title="Low stability means cheaper bribes against you, lower income and revolts">Stability</span><div class="bar"><div id="stab"></div></div></div>
+    <div class="meter"><span class="k" title="Rises with dirty deeds. Drags stability down and makes you a target.">Infamy</span><div class="bar"><div id="infamy"></div></div></div>
+    <div id="effects" class="effects"></div>
+  </div>
+
+  <div id="treasury" class="treasury"><div class="tl">NATIONAL TREASURY</div><div id="tval" class="tv">$0</div><div id="tinc" class="ti"></div><div id="tyear" class="ty" title="Calendar year. The world starts in 2020 and population grows like the real one from there."></div></div>
+  <div id="phase" class="phase"></div>
+  <div id="doom" class="doom hidden"></div>
+  <div id="crises" class="crises"></div>
+  <div id="combo" class="combo hidden"><div id="cnum">0</div><div id="cmult">x1</div><div class="clbl">BLITZ · PLUNDER MULTIPLIER</div></div>
+
+  <div id="board" class="panel board"><div class="ptitle">Power Ranking</div><div id="blist"></div></div>
+  <div id="feed" class="feed"></div>
+
+  <div id="dock" class="dock">
+    <div class="ratio">
+      <div class="rl">Send <b id="ratiov">30%</b> <span id="ratiot"></span></div>
+      <input id="ratio" type="range" min="5" max="100" value="30">
+    </div>
+    <button id="openTech" class="dbtn hot" title="Research (T)">🔬<span>Research</span></button>
+    <button id="openDecrees" class="dbtn" title="Decrees (D)">📜<span>Decrees</span></button>
+    <button id="openBuild" class="dbtn" title="Build (B)">🏗️<span>Build</span></button>
+    <button id="openBudget" class="dbtn" title="National budget (G)">💼<span>Budget</span></button>
+    <button id="homeBtn" class="dbtn" title="Fly to capital (Space)">⭐<span>Capital</span></button>
+    <button id="gfxBtn" class="dbtn small" title="Graphics quality (Auto adapts to your PC, High always max detail)">🎨</button>
+    <button id="muteBtn" class="dbtn small" title="Sound">🔊</button>
+  </div>
+
+  <div id="decrees" class="drawer hidden"><div class="ptitle">Leader's Decrees <span class="hint">Targeted decrees: pick, then click the map. Or right-click a nation.</span></div><div id="dlist"></div></div>
+  <div id="build" class="drawer hidden"><div class="ptitle">Construction <span class="hint">Pick or press 1-5, then click your land. Shift places several.</span></div><div id="bblist"></div></div>
+  <div id="budget" class="drawer budget hidden"><div class="ptitle">National Budget <span class="hint">Split your income like a real government. Changes take a while to pay off. (G)</span></div><div id="bglist"></div></div>
+  <div id="buildbar" class="hidden"><span class="bi"></span><span class="bn"></span><span class="bp"></span><span class="bh">Click your land · Shift: place several · Esc: cancel</span></div>
+</div>
+
+<div id="ctx" class="ctxmenu hidden"></div>
+<div id="tip" class="tip hidden"></div>
+<div id="banner" class="banner"></div>
+<div id="flash" class="flash"></div>
+<div id="toasts" class="toasts"></div>
+
+<!-- ===== TECH TREE ===== -->
+<div id="tech" class="modal hidden">
+  <div class="techm">
+    <div class="sx" id="techClose">✕</div>
+    <div class="ttitle">RESEARCH</div>
+    <div class="tsub">Each branch unlocks top to bottom. Pick the path that fits your war.</div>
+    <div id="tcols" class="tcols"></div>
+  </div>
+</div>
+
+<!-- ===== END ===== -->
+<div id="end" class="modal hidden">
+  <div class="endm">
+    <div id="etitle" class="etitle">VICTORY</div>
+    <div id="esub" class="esub"></div>
+    <div id="estats" class="estats"></div>
+    <div class="btns"><button id="spectate" class="btn">Keep watching</button><button id="again" class="btn gold">Play again</button></div>
+  </div>
+</div>
+
+<!-- ===== HOW TO ===== -->
+<div id="how" class="modal hidden">
+  <div class="endm how">
+    <div class="etitle small">FIELD MANUAL</div>
+    <ul>
+      <li><b>Pick your homeland</b> in the first 12 seconds by clicking any land. Your capital town is founded there.</li>
+      <li><b>Click</b> neutral land to expand into it with your send-% of reserves (slider, Shift+1-9, keys 6-9, or [ and ]).</li>
+      <li><b>Fronts:</b> click an enemy's border to send your send-% of reserves to that front. The line pushes toward the weaker side. Reinforce or withdraw in the <b>Fronts</b> panel (F). Troops left at home are only a thin militia.</li>
+      <li><b>Naval Invasion</b> (Decrees): click any coast to ship your send-% of reserves there.</li>
+      <li><b>Armies:</b> soldiers are counted in millions; tanks and aircraft in thousands.</li>
+      <li><b>Hover</b> any locked or greyed-out card to see why you can't buy it yet.</li>
+      <li><b>Scroll to zoom.</b> Zoomed out is a flat strategic map. Zoom in and the camera tilts down: mountains rise in 3D and you see tanks, aircraft and towns.</li>
+      <li><b>Money:</b> you start with tens of thousands and the world economy inflates all match, so expect millions, then billions. Towns pay income that grows every 40 seconds, captured towns are looted, and every enemy tile you take carries off part of their treasury. A fast blitz multiplies the plunder.</li>
+      <li><b>Towns are real cities</b> at their real locations. A town you build takes the name of the nearest real town.</li>
+      <li><b>Research</b> (T): Economy, Military, Navy, Shadow, Space Age and Far Future branches. Rows marked <b>CHOOSE ONE</b> are forks: picking one locks the others for the match.</li>
+      <li><b>Military fork:</b> Armored Divisions (tanks) are strong on plains and desert but weak in mountains, hills, forest and tundra. Mountain Rangers are strong in rough terrain. Air Power gives +35% attack anywhere, but an enemy with Flak Network cuts it to a penalty.</li>
+      <li><b>Navy:</b> Shipyards unlock Naval Bases on the coast. They pay trade income, their patrol fleets sink part of any enemy transport sailing nearby, and landings launched from them sail faster. Forks: Destroyers (sink more) or Merchant Marine (more trade), then Submarines or Marines. Battleships unlock Shore Bombardment.</li>
+      <li><b>Space Age</b> (needs Money Printer and Artillery): Rocketry turns nukes into ICBMs, then Spy Satellites, a Space Station or an Orbital Laser, Asteroid Mining and the Dyson Swarm. Each costs billions.</li>
+      <li><b>Bigger world:</b> a far more detailed map with room for up to 80 AI nations at once, from island chains and fjords to deserts, jungles and ice caps.</li>
+      <li><b>Weather</b> follows real climates and seasons: rain and monsoons bog down tanks, snow and blizzards slow growth, sandstorms and storms blunt attacks, fog and storms ground air power, heatwaves hurt desert income, and clear skies give a small boost. Zoom in to see it falling on that region.</li>
+      <li><b>Airstrike</b> (Decrees): pick a tile and jets bomb it after a short flight, killing troops, wrecking buildings and softening the ground for your next push.</li>
+      <li><b>The land remembers:</b> airstrikes, nukes and future weapons permanently crater and flatten the 3D terrain, even mountains.</li>
+      <li><b>Volcanoes</b> sit at real volcanic hotspots and erupt as random events. Bomb one and the ground around it collapses into the sea for good.</li>
+      <li><b>Nuclear winter:</b> every nuke darkens the sky worldwide, cutting growth and income for everyone until it slowly clears. Blast sites stay radioactive for a while.</li>
+      <li><b>Far Future</b> research (needs Spy Satellites, costs tens of billions to trillions): Noosphere Lattice, then forks between Helion Fusion Grid or Nanoforge Swarms, Graviton Lance (a terrain-gouging gravity beam) or Aegis Skyshield (immune to weather and nuclear winter), Chronoflux Logistics or Synthetic Legions, and finally the Genesis Terraformer, which raises new land from the sea.</li>
+      <li><b>Build hotkeys:</b> press <b>1</b> Town, <b>2</b> Fortress, <b>3</b> Bank, <b>4</b> Naval Base, <b>5</b> Air Defense, then click your land. Hold <b>Shift</b> to place several in a row, <b>Esc</b> to cancel. Every building lives in one Build tab (B).</li>
+      <li><b>Air Defense</b> sites shoot down incoming airstrikes and bombers over your land, and now and then an ICBM. Orbital weapons pass straight through.</li>
+      <li><b>Alliances:</b> AI nations tell you why they accept or refuse, and the right-click menu shows your odds first. Being strong, trusted and sharing an enemy helps; high infamy hurts.</li>
+      <li><b>Nuclear winter</b> dims and chills the world but nations stay readable in their own colors. Cold and northern countries suffer most: harvests fail and famine thins their population, while the tropics hold up better.</li>
+      <li><b>Smoother big games:</b> the simulation runs in the background so 80-nation matches stay responsive.</li>
+      <li><b>Right-click</b> an enemy town to bribe its governor. It costs money, takes time, and can be exposed. Unstable nations are cheaper to corrupt.</li>
+      <li>Win by ruling 55% of the world's land, or 35% while being 1.4x bigger than the next nation, or by being the last alliance standing.</li>
+      <li>Keys: <b>Space</b> capital · <b>T</b> research · <b>F</b> fronts · <b>D</b> decrees · <b>B</b> build · <b>G</b> budget · <b>1-5</b> quick build · <b>Shift+1-9</b>, <b>6-9</b> or <b>[ ]</b> troop send % · <b>M</b> music · <b>Esc</b> cancel.</li>
+      <li><b>National budget (G):</b> choose how much of your income goes to the government budget, then split it five ways. <b>Military</b> raises mobilization and troop growth, <b>Healthcare</b> speeds population growth and softens plagues and famine, <b>Infrastructure</b> grows your income and cheapens buildings, <b>Research &amp; Education</b> makes research cheaper over time, and <b>Police &amp; Intelligence</b> keeps you stable and hard to bribe, coup or split by rebels. Presets like War Footing or Welfare State set it in one click. Spending builds up slowly, so plan ahead.</li>
+      <li><b>Population</b> starts at real-world levels in 2020 and grows year by year like the real world. Your people fill the recruit pool that feeds your army, so a big, healthy nation fields a big army. Famine, war losses and nukes shrink it.</li>
+      <li><b>Climate:</b> the world has realistic climate zones (tropical, desert, Mediterranean, temperate, continental, subarctic, tundra and highland) that shape the local weather and seasons.</li>
+    </ul>
+    <button class="btn gold" onclick="document.getElementById('how').classList.add('hidden')">Got it</button>
+  </div>
+</div>
+
+<script type="module" src="client.js"></script>
+</body>
+</html>
