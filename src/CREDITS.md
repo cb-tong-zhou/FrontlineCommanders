@@ -1,6 +1,6 @@
 # Credits
 
-Frontline Commanders is an original game. All code, visuals and audio are made for this project.
+In the name of Freedom is an original game. All code, visuals and audio are made for this project.
 
 ## Map data
 - **Natural Earth** 1:50m Admin 0 Countries, public domain. "Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com." Source: https://github.com/nvkelso/natural-earth-vector

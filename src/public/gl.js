@@ -264,6 +264,17 @@ void main(){
   if (tot > 0.) {
     float th = max(.1, 1.1*fwidth(m)), fa = fwidth(m)+1e-4;
     float line = (sec >= 0) ? 1.-smoothstep(th, th+fa, m) : 0.;
+    // land still held by the Sovereign Directorate: an oxblood occupation zone with a faint hatch, so the
+    // enemy reads as the enemy at a glance, and its front line with the rebels pulses red
+    if (best == 0) {
+      float lum = dot(col, vec3(.3,.59,.11));
+      vec3 dk = mix(vec3(lum)*vec3(.75,.22,.24), vec3(.36,.05,.08), .5);
+      col = mix(col, dk, .72) * (.82 + .3*lambert);
+      float hz = clamp(lzoom/2. - .2, 0., 1.);
+      float hs = smoothstep(.78, .84, fract((p.x - p.y)*.22));
+      col = mix(col, col*.55, hs*.55*hz);
+      if (sec > 0) col = mix(col, vec3(1.,.16,.1)*(.8 + .2*sin(t*4.)), line*.95);
+    }
     if (best > 0) {
       vec4 P = pal(best);
       // inner glow: how much of the neighbourhood belongs to someone else

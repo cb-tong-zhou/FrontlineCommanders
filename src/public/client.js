@@ -1,5 +1,9 @@
-// Frontline Commanders client: UI, input, event FX. Works with LocalTransport (solo) or NetTransport (rooms).
-import { getWorld, DOCTRINES, DECREES, BUILDINGS, TECHS, BRANCHES, RANKS, xpForLevel, comboMult, townIncome, MONEY, DISASTERS, DEPOSITS } from './sim.js';
+// In the name of Freedom client: UI, input, event FX. Works with LocalTransport (solo) or NetTransport (rooms).
+import { getWorld, DOCTRINES, DECREES, TECHS, comboMult, townIncome, MONEY, DISASTERS, DEPOSITS, IMPROVEMENTS, IMP_KEYS, IMP_MAX, FOCI, CITY_MAX, REGIME, START_YEAR, YEAR_TICKS, PROJECTS, PROJECT_KEYS, CAPITAL_TIERS, ORIGINS } from './sim.js';
+import { playCinematic, prepareCinematic } from './cinematic.js';
+import { pop, burst, shake, ripple, confetti, flashNum } from './juice.js';
+import { Advisor } from './tutorial.js';
+import { FIELDS, ERAS, techBlock, techAvailable, eraOf, picksIn, repCount, hasFlag, TECH_KEYS } from './science.js';
 import { TERRAIN_NAMES } from './world.js';
 import { Renderer, fmt } from './render.js';
 import { Audio } from './audio.js';
@@ -24,8 +28,9 @@ const R = new Renderer($('map'), world);
 const landTotal = world.terrain.reduce((a, t) => a + (t ? 1 : 0), 0);
 
 let st = null, me = -1, net = null, mode = 'menu';
-let doctrine = localStorage.getItem('fc_doc') || 'warlord';
-if (!DOCTRINES[doctrine]) doctrine = 'warlord';
+// the menu asks how the rebellion seized power; the origin key travels to the sim in the doctrine field
+let doctrine = localStorage.getItem('fc_origin') || 'uprising';
+if (!ORIGINS[doctrine]) doctrine = 'uprising';
 let ratio = 0.3;
 let armed = null;
 let ended = false;
@@ -33,16 +38,40 @@ let ended = false;
 // ---------------- MENU ----------------
 $('name').value = localStorage.getItem('fc_name') || '';
 function renderDoctrines() {
-  $('doctrines').innerHTML = Object.entries(DOCTRINES).map(([k, d]) => `<div class="doc ${k === doctrine ? 'sel' : ''}" data-k="${k}"><b>${d.icon} ${d.name}</b><small>${d.desc}</small></div>`).join('');
-  $('doctrines').querySelectorAll('.doc').forEach(el => el.onclick = () => { doctrine = el.dataset.k; localStorage.setItem('fc_doc', doctrine); audio.init(); audio.click(); renderDoctrines(); });
+  $('doctrines').innerHTML = Object.entries(ORIGINS).map(([k, d]) => `<div class="doc ${k === doctrine ? 'sel' : ''}" data-k="${k}"><b><span class="di">${d.icon}</span>${d.name}</b><i>${d.tag}</i><small>${d.desc}</small></div>`).join('');
+  $('doctrines').querySelectorAll('.doc').forEach(el => el.onclick = () => { doctrine = el.dataset.k; localStorage.setItem('fc_origin', doctrine); audio.init(); audio.click(); renderDoctrines(); });
 }
 renderDoctrines();
 $('bots').oninput = () => $('botsv').textContent = $('bots').value;
 $('lbots').oninput = () => { $('lbotsv').textContent = $('lbots').value; };
-const playerName = () => { const n = $('name').value.trim() || 'Generalissimo ' + ['Nobody', 'Maximus', 'Ironside', 'Vex', 'Goldtooth'][(Math.random() * 5) | 0]; localStorage.setItem('fc_name', $('name').value.trim()); return n; };
-try { if (!localStorage.getItem('fc_seen_howto2')) { localStorage.setItem('fc_seen_howto2', '1'); $('how').classList.remove('hidden'); } } catch (_) {}
+const playerName = () => { const n = $('name').value.trim() || 'Commander ' + ['Nobody', 'Maximus', 'Ironside', 'Vex', 'Goldtooth'][(Math.random() * 5) | 0]; localStorage.setItem('fc_name', $('name').value.trim()); return n; };
 $('howto').onclick = e => { e.preventDefault(); $('how').classList.remove('hidden'); };
-$('how').onclick = e => { if (e.target === $('how')) $('how').classList.add('hidden'); };
+$('storyLink').onclick = e => { e.preventDefault(); $('story').classList.remove('hidden'); };
+// boot: a terminal of the Directorate's network asks for a click (browsers only allow sound after one), then the cinematic plays
+let cine = null;
+function bootCinematic() {
+  const gate = $('gate'); if (!gate || window.__noCine || /[?&]nocine/.test(location.search)) { $('gate')?.classList.add('hidden'); menuIn(); return; }
+  // build the sound bank and paint the scenes while the terminal "connects", so the film never stutters
+  try { audio.init(); } catch (e) { /* audio is optional */ }
+  setTimeout(() => prepareCinematic(), 30);
+  const goEl = gate.querySelector('.gate-go'), t0 = performance.now();
+  const bar = () => {
+    const pr = audio.bank?.progress ?? 1, ready = pr >= 1 || performance.now() - t0 > 9000;
+    if (ready) { goEl.innerHTML = '&gt; CLICK OR PRESS ANY KEY TO CONNECT<span class="gate-cur">▌</span>'; gate.classList.add('ready'); return; }
+    const n = Math.round(pr * 20); goEl.textContent = `> ESTABLISHING SECURE LINK [${'█'.repeat(n)}${'░'.repeat(20 - n)}] ${Math.round(pr * 100)}%`;
+    requestAnimationFrame(bar);
+  };
+  bar();
+  const go = () => {
+    if (!gate.classList.contains('ready')) return;
+    removeEventListener('keydown', go); gate.removeEventListener('pointerdown', go);
+    gate.classList.add('hidden'); audio.init(); if (audio.ctx?.state === 'suspended') audio.ctx.resume();
+    cine = playCinematic({ audio, root: $('cine'), onDone: () => { cine = null; menuIn(); } });
+  };
+  addEventListener('keydown', go); gate.addEventListener('pointerdown', go);
+}
+function menuIn() { $('menu').classList.add('menu-in'); audio.mood('menu'); }
+bootCinematic();
 
 const handlers = {
   onSnap(snap, you) { loadSnap(snap, you); },
@@ -72,22 +101,66 @@ function showLobby(m) {
   mode = 'lobby';
   $('menu').classList.add('hidden'); $('lobby').classList.remove('hidden');
   $('lcode').textContent = m.code;
-  $('lplayers').innerHTML = m.players.map(p => `<div class="lp"><div class="sw" style="background:rgb(${p.color})"></div><b>${esc(p.name)}</b><span style="margin-left:auto;color:#8ea0c8">${DOCTRINES[p.doctrine]?.icon || ''} ${p.host ? 'host' : ''}</span></div>`).join('');
+  $('lplayers').innerHTML = m.players.map(p => `<div class="lp"><div class="sw" style="background:rgb(${p.color})"></div><b>${esc(p.name)}</b><span style="margin-left:auto;color:#8ea0c8">${ORIGINS[p.doctrine]?.icon || DOCTRINES[p.doctrine]?.icon || ''} ${p.host ? 'host' : ''}</span></div>`).join('');
   const host = m.host === m.you;
   $('lhost').classList.toggle('hidden', !host); $('lstart').classList.toggle('hidden', !host); $('lwait').classList.toggle('hidden', host);
   $('copylink').onclick = () => { const url = `${location.origin}${location.pathname}?room=${m.code}`; navigator.clipboard?.writeText(url); toast('Invite link copied: ' + url); };
   $('lstart').onclick = () => { audio.horn(); net.startGame(+$('lbots').value); };
 }
 
+// ---------------- advisor (tutorial), truce, speed, milestones ----------------
+let advisor = null;
+function tutEvent(name, val) { advisor?.event(name === 'projauto' ? 'project' : name, val); }
+const ptrAt = { x: innerWidth / 2, y: innerHeight / 2 };
+addEventListener('pointerdown', e => {
+  ptrAt.x = e.clientX; ptrAt.y = e.clientY;
+  // every press gets a ripple; buttons and cards also get a tactile squish
+  const b = e.target.closest?.('button, .card, .doc, .crow, .chip, .tgl, .dbtn');
+  if (b || e.target === $('map')) ripple(e.clientX, e.clientY, b ? 'rgba(255,216,74,.7)' : 'rgba(255,255,255,.45)');
+  if (b) { b.classList.remove('jsquish'); void b.offsetWidth; b.classList.add('jsquish'); }
+}, true);
+let gameSpeed = 1;
+function setSpeed(v) {
+  if (!net?.setSpeed) return;
+  gameSpeed = v; net.setSpeed(v);
+  $('speedc')?.querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.s === v));
+  $('hud')?.classList.toggle('paused', v === 0);
+}
+$('speedc')?.querySelectorAll('button').forEach(b => b.onclick = () => { audio.init(); audio.click(); setSpeed(+b.dataset.s); pop(b, +b.dataset.s ? `${b.dataset.s}x speed` : 'Paused', '#9fd3ff'); });
+// milestones: territory, treasury, discoveries and cities each fire a celebration the first time they are crossed
+const MILE = { land: [0.5, 1, 2, 3, 5, 8, 12, 20, 30, 45, 60, 75], gold: [1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12], tech: [1, 5, 10, 20, 30, 45, 60], cities: [2, 5, 10, 20, 40, 80] };
+const mileHit = { land: 0, gold: 0, tech: 0, cities: 0 };
+let truceShown = false, lastGoldShown = 0, tutPoll = 0;
+function milestones(p) {
+  const share = p.tiles / landTotal * 100, nc = myCities().length;
+  const chk = (k, v, label) => {
+    let hit = null; while (mileHit[k] < MILE[k].length && v >= MILE[k][mileHit[k]]) hit = MILE[k][mileHit[k]++];
+    if (hit != null && st.tick > (st.spawnTicks || 0) + 20) { label(hit); audio.fanfare?.(); confetti(70); }
+  };
+  chk('land', share, h => banner('🗺️ TERRITORY MILESTONE', `You now hold ${h}% of the world's land`, '#7bed9f', 1));
+  chk('gold', p.gold, h => banner('💰 TREASURY MILESTONE', `$${fmt(h)} in the treasury`, '#ffd84a', 1));
+  chk('tech', (p.tech || []).length, h => banner('🔬 SCIENCE MILESTONE', `${h} ${h > 1 ? 'discoveries' : 'discovery'} adopted`, '#7df9e8', 1));
+  chk('cities', nc, h => banner('🏙️ CITIES MILESTONE', `${h} cities fly your flag`, '#f1d27a', 1));
+}
+function truceHud() {
+  const el = $('trucechip'); if (!el || !st) return;
+  const left = ((st.spawnTicks || 0) + (st.peaceTicks || 300) - st.tick) / 10;
+  const on = mode === 'game' && st.phase === 'play' && left > 0;
+  el.classList.toggle('hidden', !on);
+  if (on) { el.innerHTML = `🕊️ REBEL TRUCE <b>${Math.ceil(left)}s</b> · rebels cannot attack each other. Strike the Directorate!`; truceShown = true; }
+  else if (truceShown && st.phase === 'play' && left <= 0) { truceShown = false; banner('⚔️ THE TRUCE IS OVER', 'Rebel movements may now attack each other. Watch your borders.', '#ff9f1c', 1); audio.horn?.(); R.shake = Math.max(R.shake, 6); }
+}
+{ const tc = document.createElement('div'); tc.id = 'trucechip'; tc.className = 'trucechip hidden'; document.body.append(tc); }
+
 // ---------------- STATE ----------------
-const toBuildings = list => new Map(list.map(([i, type, owner, lvl, name, capital]) => [i, { type, owner, lvl, name, capital: !!capital }]));
+const toBuildings = list => new Map(list.map(([i, type, owner, lvl, name, capital, imp, focus, inc, pop, cap, ctier]) => [i, { type, owner, lvl, name, capital: !!capital, imp: imp || {}, focus: focus || 'none', inc: inc || 0, pop: pop || 0, cap: cap || CITY_MAX, ctier: ctier || 0 }]));
 const prevOwnerMine = new Set();
 function loadSnap(s, you) {
   me = you; R.myId = you;
   st = {
     owner: s.owner, players: s.players, buildings: toBuildings(s.buildings),
     boats: [], attacks: [], ops: [], scorched: new Set(s.scorched), rad: new Set(s.rad || []), tick: s.tick, phase: s.phase, spawnTicks: s.spawnTicks, winner: s.winner, doomsday: s.doomsday, crises: [], deposits: [], fronts: [],
-    winter: s.winter || 0, weather: s.weather || null, volcanoes: s.volcanoes || [],
+    winter: s.winter || 0, weather: s.weather || null, volcanoes: s.volcanoes || [], regime: s.regime || null, rops: [], year: START_YEAR,
   };
   prevOwnerMine.clear(); for (let i = 0; i < st.owner.length; i++) if (st.owner[i] === me) prevOwnerMine.add(i);
   world.terrain.set(world._pt); world.elev.set(world._pe);
@@ -96,8 +169,8 @@ function loadSnap(s, you) {
   mode = 'game'; ended = false;
   $('menu').classList.add('hidden'); $('lobby').classList.add('hidden'); $('hud').classList.remove('hidden'); $('end').classList.add('hidden');
   R.cam.z = R.cam.tz = R.minZ * 1.15; R.cam.x = world.W / 2; R.cam.y = world.H / 2.2; R.clampCam();
-  renderDecrees(); renderBuild();
-  const tk = $('towns').previousElementSibling; if (tk) tk.textContent = 'Towns · Banks · Ports';
+  renderCities();
+  const tk = $('towns').previousElementSibling; if (tk) tk.textContent = 'Cities · Improvements';
   $('how').classList.add('hidden'); // never pop the manual over the map mid-game
 }
 
@@ -125,12 +198,14 @@ function applyDelta(d) {
   st.tick = d.tick; st.phase = d.phase; st.boats = d.boats; st.attacks = d.attacks; st.ops = d.ops || []; st.winner = d.winner; st.doomsday = d.doomsday; st.crises = d.crises || []; st.deposits = d.deposits || []; st.fronts = d.fronts || [];
   if (d.players) st.players = d.players;
   if (d.year != null) st.year = d.year;
+  if (d.regime) st.regime = d.regime;
+  st.rops = d.rops || [];
   if (d.buildings) { // patch the map in place instead of rebuilding every object
     const B = st.buildings, seen = new Set();
-    for (const [i, type, owner, lvl, name, capital] of d.buildings) {
+    for (const [i, type, owner, lvl, name, capital, imp, focus, inc, pop, cap, ctier] of d.buildings) {
       seen.add(i); const b = B.get(i);
-      if (b) { b.type = type; b.owner = owner; b.lvl = lvl; b.name = name; b.capital = !!capital; }
-      else B.set(i, { type, owner, lvl, name, capital: !!capital });
+      if (b) { b.type = type; b.owner = owner; b.lvl = lvl; b.name = name; b.capital = !!capital; b.imp = imp || {}; b.focus = focus || 'none'; b.inc = inc || 0; b.pop = pop || 0; b.cap = cap || CITY_MAX; b.ctier = ctier || 0; }
+      else B.set(i, { type, owner, lvl, name, capital: !!capital, imp: imp || {}, focus: focus || 'none', inc: inc || 0, pop: pop || 0, cap: cap || CITY_MAX, ctier: ctier || 0 });
     }
     if (B.size !== seen.size) for (const i of B.keys()) if (!seen.has(i)) B.delete(i);
   }
@@ -160,7 +235,8 @@ R.onShot = (owner, x, y) => {
 };
 
 // ---------------- EVENTS / FX ----------------
-const P = id => st.players[id] || { name: '???', color: [200, 200, 200] };
+const REGIME_P = { id: -1, name: REGIME.name, color: REGIME.color, allies: [], tech: [], troops: 0, gold: 0, stability: 0, fx: {} };
+const P = id => id === -1 ? REGIME_P : (st.players[id] || { name: '???', color: [200, 200, 200], allies: [], tech: [], fx: {} });
 const nm = id => id === me ? 'You' : esc(P(id).name);
 const col = id => `rgb(${P(id).color})`;
 const tag = id => `<b style="color:${col(id)}">${nm(id)}</b>`;
@@ -176,20 +252,21 @@ function handleEvent(e) {
   const mine = e.pid === me;
   switch (e.type) {
     case 'start':
-      banner('WAR HAS BEGUN', 'Expand. Plunder. Rule.', '#e76f51'); audio.horn(); audio.boom(0.4); audio.bump(0.4);
+      banner('THE UPRISING BEGINS', 'Liberate the world from the Sovereign Directorate', '#e76f51'); audio.horn(); audio.boom(0.4); audio.bump(0.4);
       if (P(me).capital >= 0) R.flyTo(P(me).capital, Math.max(R.minZ * 3, 5));
+      if (!advisor && !window.__noTut && !/[?&]notut/.test(location.search)) { advisor = new Advisor({ send: c => net.send(c), audio, juice: { pop, burst, confetti }, onClose: () => { if (gameSpeed === 0) setSpeed(1); }, onStart: () => { if (gameSpeed === 0) setSpeed(1); } }); setTimeout(() => { advisor.offer(); if (net?.setSpeed) setSpeed(0); }, 1800); }
       break;
     case 'plunder': if (mine) cashFx(e.tile, e.gold, e.gold > (P(me).income || 1) * 20); break;
+    case 'tutReward': if (mine) { feed(`🎖️ Advisor's reward: <b>+$${fmt(e.gold)}</b>`, 'gold'); } break;
     case 'seize':
       if (mine) {
-        const what = e.b === 'city' ? (e.name || 'Town') : BUILDINGS[e.b].name;
+        const what = e.name || 'the city';
         cashFx(e.tile, e.gold, true); R.explosion(...R.wxy(e.tile), 1);
         feed(`🏙️ Captured <b>${esc(what)}</b>${e.from >= 0 ? ' from ' + tag(e.from) : ''}: looted <b style="color:#f1d27a">$${fmt(e.gold)}</b>`, 'gold');
         audio.win(1);
-      } else if (e.from === me) { feed(`Your ${e.b === 'city' ? 'town ' + esc(e.name || '') : BUILDINGS[e.b].name.toLowerCase()} fell to ${tag(e.pid)}`, 'bad'); audio.boom(0.3); }
+      } else if (e.from === me) { feed(`Your city ${esc(e.name || '')} fell to ${e.pid >= 0 ? tag(e.pid) : 'the Directorate'}`, 'bad'); audio.boom(0.3); }
       break;
     case 'spoils': if (mine) { banner(e.reason === 'elimination' ? 'SPOILS OF WAR' : 'TREASURY SEIZED', `+$${fmt(e.gold)}${e.troops ? ' · +' + sol(e.troops) + ' soldiers' : ''}`, '#f1d27a', 1); audio.cash(); pulseTreasury(); } break;
-    case 'levelup': if (mine) { banner('PROMOTED', `${e.rank.toUpperCase()} · +$${fmt(e.gold)}`, '#c8b6ff'); audio.levelUp(); R.ring(P(me).capital, '#c8b6ff', 30); } break;
     case 'region':
       if (mine) { banner(world.regions[e.reg - 1].name.toUpperCase(), `ANNEXED · +$${fmt(e.gold)}`, '#7bed9f', 1); audio.win(1); feed(`🗺️ You annexed all of <b>${esc(world.regions[e.reg - 1].name)}</b> +$${fmt(e.gold)}`, 'good'); }
       else if (e.size > 600) feed(`${tag(e.pid)} annexed all of <b>${esc(world.regions[e.reg - 1].name)}</b>`);
@@ -213,11 +290,65 @@ function handleEvent(e) {
       break;
     case 'decree': decreeFx(e); break;
     case 'tech':
-      if (mine) { banner(TECHS[e.t].name.toUpperCase(), 'RESEARCH COMPLETE · ' + TECHS[e.t].desc, BRANCHES[TECHS[e.t].branch].color, 1); audio.research(); renderTech(); }
-      else if (e.t === 'nuke' || e.t === 'doom') { feed(`⚠️ ${tag(e.pid)} has completed the <b>${TECHS[e.t].name}</b>`, 'bad'); audio.alarm(); }
+      if (mine) { banner(`${TECHS[e.t].icon} ${TECHS[e.t].name.toUpperCase()}`, 'DISCOVERY ADOPTED · ' + TECHS[e.t].desc, FIELDS[TECHS[e.t].field].color, 1); audio.research(); renderScience(); burst($('openTech'), FIELDS[TECHS[e.t].field].color, 20); pop($('openTech'), `${TECHS[e.t].icon} ${TECHS[e.t].name}`, FIELDS[TECHS[e.t].field].color); tutEvent('tech'); }
+      else if (e.t === 'nuke' || e.t === 'rocketry') { feed(`⚠️ ${tag(e.pid)} now has the <b>${TECHS[e.t].name}</b>`, 'bad'); audio.alarm(); }
       break;
     case 'townUp': if (mine && e.lvl % 3 === 0) feed(`🏙️ ${esc(e.name || 'Your town')} grew to level ${e.lvl}: +$${fmt(townIncome(e.lvl) * MONEY * (P(me).gdp || 1))}/s`, 'gold'); break;
-    case 'build': if (mine) { audio.hammer(); audio.coin(2); R.burst(e.tile, '#f1d27a', 24); R.ring(e.tile, '#f1d27a', 8); } break;
+    case 'downsize': if (mine) { feed(`${IMPROVEMENTS[e.k].icon} ${esc(e.name || 'City')}: ${IMPROVEMENTS[e.k].name} ${e.lvl ? 'downsized to level ' + e.lvl : 'demolished'} (+$${fmt(e.refund || 0)})`); renderCityPanel(true); } break;
+    case 'improve': if (mine) { audio.hammer(); audio.coin(2); R.burst(e.tile, '#f1d27a', 24); R.ring(e.tile, '#f1d27a', 8); { const [sx, sy] = R.tileToScreen(e.tile); if (sx > 0 && sy > 0 && sx < innerWidth && sy < innerHeight) pop({ x: sx, y: sy - 10 }, `${IMPROVEMENTS[e.k].icon} ${IMPROVEMENTS[e.k].name}${e.lvl > 1 ? ' L' + e.lvl : ''}`, '#f1d27a'); } if (!e.auto) tutEvent('improve'); feed(`${e.auto ? '🏗️ ' : ''}${IMPROVEMENTS[e.k].icon} ${esc(e.name || 'City')}: ${IMPROVEMENTS[e.k].name} ${e.lvl > 1 ? 'upgraded to level ' + e.lvl : 'built'}${e.auto ? ' (auto-construction)' : ''}`, 'gold'); renderCityPanel(); } break;
+    case 'focus': if (mine) { feed(`${FOCI[e.f].icon} ${esc(e.name || 'City')} now focuses on ${FOCI[e.f].name}`); renderCityPanel(); } break;
+    case 'offer': if (mine && !e.auto) { if (!e.reroll) audio.research?.(); openDraw(); } break;
+    case 'regimePlan':
+      if (e.pid === me) {
+        banner(e.nuke ? '☢️ DIRECTORATE NUCLEAR THREAT' : '⚠️ DIRECTORATE OFFENSIVE PLANNED', e.nuke ? `Intelligence: a warhead is being readied against your land. Impact in ${Math.round((e.at - st.tick) / 10)}s` : `Intelligence: troops massing on your border. Attack in ${Math.round((e.at - st.tick) / 10)}s. Keep reserves at home!`, '#ff4757');
+        audio.alarm(); R.ring(e.tile, '#ff4757', 16);
+        const el = feed(`🕵️ The Sovereign Directorate plans ${e.nuke ? 'a nuclear strike' : 'a counteroffensive'} near ${esc(nearCityName(e.tile))}. <u>Show me</u>`, 'bad');
+        if (el) { el.style.cursor = 'pointer'; el.onclick = () => R.flyTo(e.tile, Math.max(R.cam.z, 6)); }
+      } else if (Math.random() < 0.35) feed(`🕵️ The Directorate is massing troops against ${tag(e.pid)}`);
+      break;
+    case 'regimeOp':
+      if (e.pid === me) { banner('DIRECTORATE COUNTEROFFENSIVE', `${sol(e.troops)} Directorate soldiers storm your border`, '#ff4757'); audio.underAttack(); R.shake = Math.max(R.shake, 10); R.ring(e.tile, '#ff4757', 22); }
+      break;
+    case 'regimeOpEnd': if (e.pid === me) feed('🛡️ The Directorate offensive against you has run its course', 'good'); break;
+    case 'project': {
+      if (mine) { tutEvent('project'); confetti(40); }
+      const J = PROJECTS[e.k] || { name: 'Project', icon: '🏛️' };
+      if (mine) {
+        audio.cash?.(); audio.fanfare?.();
+        if (e.k === 'capital') { banner(`🏛️ ${String(e.tier || '').toUpperCase()}`, `${esc(e.name || 'Your capital')} rises to stage ${e.n} of 5`, '#f1d27a'); if (e.tile >= 0) R.flyTo(e.tile, Math.max(R.cam.z, 8)); }
+        else if (e.k === 'megacity') { feed(`🌆 <b>Megacity Charter</b>: ${esc(e.name || 'your city')} grows to level ${e.lvl} (cap ${e.cap}) · $${fmt(e.cost)}`, 'gold'); if (e.tile >= 0) R.flyTo(e.tile, Math.max(R.cam.z, 7)); }
+        else if (e.k === 'nukeprog') { banner('☢️ NUCLEAR CAPABILITY RESTORED', 'Three silos are dug. Nuclear Command is open (N). Next: an Enrichment Complex.', '#ffd84a', 3); audio.sting?.(); renderArsenal(true); if (e.silos?.[0] >= 0) { R.flyTo(e.silos[0], Math.max(R.cam.z, 5)); for (const t of e.silos) R.ring(t, '#ffd84a', 14); } }
+        else if (e.k === 'enrichproj') { if (e.n === 1) banner('⚛️ ENRICHMENT ONLINE', `${e.added} plants spin up${e.names?.length ? ' in ' + e.names.map(esc).join(', ') : ''}. Your first warhead is on its way.`, '#7df9e8', 3); else feed(`⚛️ <b>Enrichment Complex</b>: a new plant${e.names?.[0] ? ' in ' + esc(e.names[0]) : ''} · ${e.plants} plants, +${e.plants}%/month · $${fmt(e.cost)}`, 'gold'); renderArsenal(true); }
+        else if (e.k === 'silos') { banner('🗼 SILOS READY', `${(e.silos || []).length} hardened silos stand on your land. Bombs launch from the Arsenal (N).`, '#ffd84a'); if (e.silos?.[0] >= 0) R.flyTo(e.silos[0], Math.max(R.cam.z, 5)); }
+        else if (e.k === 'decap') banner('🎯 DECAPITATION STRIKE', `${sol(e.lost)} Directorate soldiers lost; its punch is down to ${Math.round(e.weak * 100)}% for good`, '#7bed9f');
+        else if (e.k === 'blackout') banner('🔌 GRID BLACKOUT', `${fmt(e.tiles || 0)} Directorate tiles collapse into your hands; its garrisons hold at ${Math.round(e.weak * 100)}%`, '#7df9e8');
+        else feed(`${J.icon} <b>${J.name}</b> complete${e.name ? ': ' + esc(e.name) : ''}${e.troops ? ` (+${sol(e.troops)} soldiers)` : ''}${e.missiles ? ` (${e.missiles} missiles ready)` : ''} · $${fmt(e.cost)}`, 'gold');
+        if (e.tile >= 0) R.ring(e.tile, '#f1d27a', 18);
+        renderProjects(true);
+      } else if (e.k === 'capital' && Math.random() < 0.5) feed(`🏛️ ${tag(e.pid)} built a ${esc(e.tier || 'grand capital')}`);
+      else if (e.k === 'decap' || e.k === 'blackout') feed(`${J.icon} ${tag(e.pid)} struck the Directorate: <b>${J.name}</b>`, 'good');
+      else if (/prog$/.test(e.k) || e.k === 'silos') feed(`${J.icon} ${tag(e.pid)} completed the ${J.name}`, 'bad');
+      break;
+    }
+    case 'perk': if (mine) { const K = PERKS[e.k]; if (K) { banner(`${K.icon} ${K.name.toUpperCase()} UNLOCKED`, K.desc, '#7bed9f'); audio.fanfare?.(); } lastHud = 0; } break;
+    case 'bombReady': if (mine) { feed(`☢️ A nuclear warhead is ready (${e.bombs} in the arsenal). Open <b>Nuclear Command</b> (N).`, 'gold'); if (e.bombs === 1) { banner('☢️ FIRST WARHEAD READY', 'Open Nuclear Command (N) to strike.', '#ffd84a'); audio.sting?.(); } pop($('openArsenal'), `☢️ ${e.bombs} ready`, '#ffd84a', true); renderArsenal(true); } break;
+    case 'siloLost': if (mine) { feed(`🗼 A nuclear silo has fallen to the enemy (${e.left} left)`, 'bad'); audio.alarm(); } break;
+    case 'launch': if (mine) feed(`☢️ ${e.n} warhead${e.n > 1 ? 's' : ''} launched at ${e.targets.map(t => t < 0 ? 'the Directorate' : tag(t)).join(', ')}`, 'bad');
+      else if (e.targets.includes(me)) { banner('☢️ NUCLEAR LAUNCH DETECTED', `${esc(P(e.pid).name)} fired ${e.n} warhead${e.n > 1 ? 's' : ''} at you`, '#ff4757', 3); audio.alarm(); audio.airSiren?.(10, 0.13); }
+      else feed(`☢️ ${tag(e.pid)} launched ${e.n} nuclear warhead${e.n > 1 ? 's' : ''}`, 'bad');
+      break;
+    case 'pandemic': banner(`🦠 PANDEMIC: ${String(e.name).toUpperCase()}`, `An outbreak in ${esc(P(e.pid).name)} is spreading across borders. Fund vaccination when it reaches you.`, '#c6ff7a'); audio.alarm(); break;
+    case 'pandemicEnd': feed(`🦠 The ${esc(e.name)} has burned out after striking ${e.n} nations`); break;
+    case 'regimeCede': if (e.pid === me) feed(`🏳️ The Directorate abandoned an isolated pocket: <b>${fmt(e.tiles)}</b> tiles fall to you without a fight`, 'good'); else if (Math.random() < 0.3) feed(`🏳️ The Directorate abandoned a pocket to ${tag(e.pid)}`); break;
+    case 'regimeBroken': banner('THE DIRECTORATE IS BROKEN', 'Down to its last scraps, it can only defend, and its forces are badly weakened.', '#7bed9f'); audio.fanfare(); break;
+    case 'regimeTech': if (['nuke', 'jets', 'bombers', 'laser', 'rocketry', 'plasma', 'drones', 'armor'].includes(e.t)) feed(`🏴 The Sovereign Directorate developed <b>${TECHS[e.t]?.name || e.t}</b>`, 'bad'); break;
+    case 'regimePhase': {
+      const PH = [null, null, ['THE DIRECTORATE CONSOLIDATES', 'It abandons its small, isolated holdings and digs into its largest landmass. Its heartland will not fall cheaply.'], ['THE DIRECTORATE AWAKENS', 'Consolidated and rearmed, it strikes its neighbours one by one. Movements that keep fighting each other will be divided and conquered. Ally, or it will retake the world.'], null][e.phase];
+      if (e.phase === 3) awaken();
+      else if (PH) { banner(PH[0], PH[1], '#b9a6ff'); audio.sting?.(); }
+      break;
+    }
+    case 'regimeCollapse': banner('THE DIRECTORATE COLLAPSES', 'Its last strongholds fall. Now the rebels fight for the world.', '#7bed9f'); audio.fanfare(); break;
     case 'boat': if (mine) audio.horn(); break;
     case 'front':
       if (mine) feed(`⚔️ Sent <b>${sol(e.troops)}</b> soldiers to the ${tag(e.target)} front`, 'good');
@@ -260,6 +391,14 @@ function handleEvent(e) {
       } else if (e.attacker === me) feed(e.full ? `🛡️ ${tag(e.pid)} intercepted your ${what}` : `🛡️ ${tag(e.pid)}'s air defense damaged your ${what}`, 'bad');
       break;
     }
+    case 'abm': {
+      const defs = [...st.buildings].filter(([, b]) => b.type === 'city' && b.owner === e.pid).map(([i]) => i).slice(0, 3);
+      R.abmFx?.(defs.length ? defs : [e.tile], e.tile, e.hit, e.shots);
+      const nm = e.pid < 0 ? 'The Directorate' : null;
+      if (e.pid === me) { feed(e.hit ? `🛡️ Missile defense destroyed a warhead from ${tag(e.attacker)} (${e.shots} interceptor${e.shots > 1 ? 's' : ''}, ${e.left} left)` : `🛡️ ${e.shots} interceptor${e.shots > 1 ? 's' : ''} missed ${tag(e.attacker)}'s warhead (${e.left} left)`, e.hit ? 'good' : 'bad'); if (e.hit) audio.register?.(); }
+      else if (e.attacker === me) feed(e.hit ? `🛡️ ${nm || tag(e.pid)} shot down one of your warheads` : `☢️ Your warhead got past ${nm || tag(e.pid)}'s missile defense`, e.hit ? 'bad' : '');
+      break;
+    }
     case 'craterLake': {
       R.craterLakeFx?.(e.tile);
       const n = Array.isArray(e.tiles) ? e.tiles.length : (e.tiles || 0);
@@ -293,11 +432,12 @@ function handleEvent(e) {
       break;
     case 'bomber': {
       const ms = (e.at - e.start) * 100;
-      if (e.icbm && R.missile) R.missile(e.pid, e.from, e.tile, ms); else R.bomber(e.pid, e.from, e.tile, ms, null);
+      if (e.silo && R.icbm) { R.icbm(e.pid, e.from, e.tile, ms, st.owner[e.tile] === me); if (st.owner[e.tile] === me && e.pid !== me) incomingNuke(e); }
+      else { if (e.icbm && R.missile) R.missile(e.pid, e.from, e.tile, ms); else R.bomber(e.pid, e.from, e.tile, ms, null); if (st.owner[e.tile] === me && e.pid !== me) incomingNuke(e); }
       if (mine || st.owner[e.tile] === me) audio.airRaid();
       if (e.icbm) audio.rocket?.(); else audio.drone(4);
       if (st.owner[e.tile] === me) banner(e.icbm ? 'INCOMING ICBM' : 'INCOMING NUCLEAR BOMBER', `${esc(P(e.pid).name)} is targeting your land`, '#ff4757');
-      else if (mine && e.icbm) feed('🚀 ICBM launched. Impact in under 2 seconds.', 'bad');
+      else if (mine && e.icbm && !e.silo) feed('🚀 ICBM launched. Impact in under 2 seconds.', 'bad');
       break;
     }
     case 'orbital': {
@@ -334,13 +474,13 @@ function handleEvent(e) {
       R.disasterFx?.(e.kind, e.tile);
       if (!mine) { if (Math.random() < 0.4) feed(`${D.icon} ${D.name} strikes ${tag(e.pid)}`); break; }
       const what = { quake: `${e.razed || 0} buildings damaged, 10% of the army lost`, tsunami: `${e.tiles || 0} coastal tiles swept away`, wildfire: 'Your forests are burning. Income -30%',
-        plague: 'Troop growth and income collapsing', volcano: 'Ash and lava bury the region', hurricane: `${e.razed || 0} towns battered`, drought: 'Harvests failing. Income -25%' }[e.kind] || '';
+        plague: 'Troop growth and income collapsing', volcano: 'Ash and lava bury the region', hurricane: `${e.razed || 0} towns battered`, drought: 'Harvests failing. Income -25%', flood: `Rivers burst their banks: ${e.razed || 0} towns flooded` }[e.kind] || '';
       banner(`${D.icon} ${D.name.toUpperCase()}`, what, '#ff6b4a');
       flash('#ff6b4a'); R.shake = Math.max(R.shake, e.kind === 'quake' || e.kind === 'volcano' ? 22 : 10);
       if (typeof audio[e.kind] === 'function') audio[e.kind](); else audio.boom(0.7);
       audio.alarm();
-      if (e.tile >= 0) { const [sx, sy] = R.tileToScreen(e.tile); if (sx < 0 || sy < 0 || sx > innerWidth || sy > innerHeight) R.flyTo(e.tile, Math.max(R.cam.z, 5)); R.ring(e.tile, '#ff6b4a', 14); }
-      feed(`${D.icon} <b>${D.name}!</b> ${D.fix} before it gets worse.`, 'bad');
+      if (e.tile >= 0) R.ring(e.tile, '#ff6b4a', 14);
+      { const el = feed(`${D.icon} <b>${D.name}!</b> ${D.fix} before it gets worse. <u>Show me</u>`, 'bad'); if (el && e.tile >= 0) { el.style.cursor = 'pointer'; el.onclick = () => R.flyTo(e.tile, Math.max(R.cam.z, 5)); } }
       break;
     }
     case 'crisisFail': {
@@ -355,7 +495,7 @@ function handleEvent(e) {
     case 'wevent':
       if (!mine) { if (e.kind === 'defectors' && e.from === me) feed(`🏳️ ${sol(e.troops)} of your soldiers defected to ${tag(e.pid)}`, 'bad'); break; }
       if (e.kind === 'harvest') { banner('🌾 BUMPER HARVEST', `+$${fmt(e.gold)} · troop growth x1.6 for 30s · +10 stability`, '#f1d27a', 1); audio.cash(); pulseTreasury(); if (e.tile >= 0) R.float(e.tile, '+$' + fmt(e.gold), '#f1d27a', true); }
-      else if (e.kind === 'breakthrough') { banner('🔬 SCIENTIFIC BREAKTHROUGH', `${TECHS[e.t]?.name || 'New tech'} researched for free`, '#7df9e8', 1); audio.research(); }
+      else if (e.kind === 'breakthrough') { banner('🔬 SCIENTIFIC BREAKTHROUGH', `+${fmt(e.sp || 0)} science points`, '#7df9e8', 1); audio.research(); }
       else if (e.kind === 'defectors') { banner('🏳️ DEFECTORS', `${sol(e.troops)} soldiers desert ${esc(P(e.from).name)} and join you`, '#7bed9f', 1); audio.win(1); }
       break;
     case 'depositFound': {
@@ -377,9 +517,9 @@ function handleEvent(e) {
     case 'depositEnd': if (e.pid === me) feed(`${(DEPOSITS[e.kind] || {}).icon || '💎'} Your ${(DEPOSITS[e.kind] || { name: 'deposit' }).name} has run dry`); break;
     case 'airstrike': {
       const ms = e.at != null && e.start != null ? (e.at - e.start) * 100 : 2000;
-      R.airstrike?.(e.pid, e.from, e.tile, ms); audio.jets?.();
-      if (st.owner[e.tile] === me && !mine) banner('AIR RAID', `${esc(P(e.pid).name)} jets inbound`, '#ff4757', 1);
-      else if (mine) feed('✈️ Strike package airborne', 'good');
+      if (e.missile && R.missile) { R.missile(e.pid, e.from, e.tile, ms); audio.rocket?.(); } else { R.airstrike?.(e.pid, e.from, e.tile, ms); audio.jets?.(); }
+      if (st.owner[e.tile] === me && !mine) banner(e.missile ? 'INCOMING MISSILE' : 'AIR RAID', `${esc(P(e.pid).name)} ${e.missile ? 'fired a ballistic missile at you' : 'jets inbound'}`, '#ff4757', 1);
+      else if (mine) feed(e.missile ? '🚀 Missile away' : '✈️ Strike package airborne', 'good');
       break;
     }
     case 'airstrikeHit': {
@@ -432,12 +572,22 @@ function decreeFx(e) {
   const mine = e.pid === me, vs = e.target === me;
   if (mine) {
     switch (e.d) {
-      case 'mercs': feed(`💼 Mercenaries hired: +${sol(e.troops)} soldiers`, 'good'); audio.cash(); audio.attack(0.5); break;
-      case 'propaganda': banner('PROPAGANDA BLITZ', 'Recruitment surging', '#ff9f1c', 1); audio.megaphone(); break;
-      case 'smuggle': if (e.ok) { feed('🚢 Smuggling ring active: income x3', 'gold'); audio.cash(); } else { banner('BUSTED!', `Customs fined you $${fmt(e.fine)}`, '#ff4757'); audio.lose(); } break;
-      case 'martial': banner('MARTIAL LAW', 'Defense x2.2', '#4fa3ff', 1); audio.siren(); R.shake = 6; break;
-      case 'scorched': R.ring(e.tile, '#ff6b3d', 10); R.explosion(...R.wxy(e.tile), 2); audio.fire(); R.shake = 10; flash('#ff6b3d'); break;
-      case 'bribe': if (e.ok) { banner('GENERALS BRIBED', `${e.tiles} tiles of ${esc(P(e.target).name)} defect`, '#7bed9f', 1); audio.cash(); audio.win(2); } else toast(e.msg); break;
+      case 'symposium': feed(`🔬 Science symposium: +${fmt(e.sp)} science points`, 'good'); audio.research(); break;
+      case 'appeal':
+        if (e.tiles) { banner('GARRISONS DEFECT', `${fmt(e.tiles)} tiles of Directorate land join you${e.city ? ', including ' + esc(e.city) : ''}`, '#7bed9f', 1); audio.win(1); R.ring(e.tile, '#7bed9f', 9); }
+        else toast('Nobody answered the appeal there.');
+        break;
+      case 'broadcast': banner('LIBERATION BROADCAST', 'Directorate land is 40% easier to take for 20s', '#ffd36a', 1); audio.megaphone?.(); break;
+      case 'festival': banner('HARVEST FESTIVAL', 'The people celebrate: growth up, +6 stability', '#f1d27a', 1); audio.cash(); break;
+      case 'exchange': feed(`🤝 Research exchange with ${tag(e.target)}: +${fmt(e.sp)} science points each`, 'good'); audio.research(); break;
+      case 'barrage': banner('FOCUSED BARRAGE', `Every gun on the ${esc(P(e.target).name)} front: +30% for 15s`, '#ff9f1c', 1); audio.barrage?.(); R.shake = Math.max(R.shake, 8); break;
+      case 'fieldhosp': feed('💉 Field hospitals deployed: front losses -40% for 20s', 'good'); audio.click(); break;
+      case 'fortify': banner('FORTIFY THE LINE', 'Defense +40% for 20s', '#4fa3ff', 1); audio.hammer?.(); break;
+      case 'railpush': banner('RAIL SURGE', 'Reserves rush to the front: +50% front speed for 15s', '#ffd36a', 1); audio.horn(); break;
+      case 'rebuild': feed(`🏗️ ${esc(e.name || 'City')} rebuilt to level ${e.lvl}`, 'gold'); R.ring(e.tile, '#f1d27a', 10); audio.hammer?.(); break;
+      case 'eureka': banner('EUREKA GRANT', 'Your next draw in each field offers 4 discoveries', '#7df9e8', 1); audio.research(); break;
+      case 'braindrain': feed(`🧳 Scientists defect from ${tag(e.target)}: +${fmt(e.sp)} science points`, 'good'); audio.cash(); break;
+      case 'recon': feed('🛰️ Recon sweep: +15% attack on every front for 15s', 'good'); audio.sonar?.(); break;
       case 'coup':
         audio.drumroll(1.0);
         setTimeout(() => {
@@ -446,9 +596,6 @@ function decreeFx(e) {
         }, 1050);
         break;
       case 'betray': banner('BACKSTAB', `You betrayed ${esc(P(e.target).name)} · +$${fmt(e.loot)}`, '#ff4757', 1); audio.sting(); R.shake = 10; break;
-      case 'rebels':
-        if (e.ok) { banner('REBELLION FUNDED', `${esc(e.name)} rises inside ${esc(P(e.target).name)}: ${e.tiles} tiles`, '#ff9f1c'); audio.drumroll?.(0.6); R.ring(e.tile, '#ff9f1c', 14); R.explosion(...R.wxy(e.tile), 1.2); }
-        break;
       case 'nuke': if (!e.icbm) feed('☢️ Bomber launched. Time on target: 4 seconds.', 'bad'); break;
       case 'shell':
         if (e.ok) {
@@ -458,16 +605,15 @@ function decreeFx(e) {
           for (let k = 0; k < 14; k++) setTimeout(() => R.explosion(sx + (Math.random() - 0.5) * 9, sy + (Math.random() - 0.5) * 9, 0.8 + Math.random() * 0.6), k * 110);
         } else if (e.msg) toast(e.msg);
         break;
-      case 'orbital': break;
     }
   } else if (vs) {
-    if (e.d === 'bribe' && e.ok) { banner('TREASON', `${esc(P(e.pid).name)} bribed your generals`, '#ff4757', 1); audio.alarm(); }
     if (e.d === 'coup') { if (e.ok) { banner('COUP!', `${esc(P(e.pid).name)} toppled your capital`, '#ff4757'); R.shake = 20; audio.alarm(); } else feed(`🛡️ Coup attempt by ${tag(e.pid)} was crushed. +${sol(1500)} loyal soldiers`, 'good'); }
     if (e.d === 'shell' && e.ok) { banner('SHELLED FROM THE SEA', `${esc(P(e.pid).name)}'s battleships took ${e.tiles} coastal tiles`, '#ff4757', 1); audio.alarm(); }
-    if (e.d === 'rebels' && e.ok) { banner('REBELLION!', `${esc(P(e.pid).name)} armed the ${esc(e.name)} in your land`, '#ff4757'); audio.alarm(); R.shake = 12; R.ring(e.tile, '#ff4757', 14); R.flyTo(e.tile, Math.max(R.cam.z, 5)); }
     if (e.d === 'betray') { banner('BETRAYED!', `${esc(P(e.pid).name)} stabbed you in the back`, '#ff4757'); audio.sting(); R.shake = 12; }
+    if (e.d === 'braindrain') feed(`🧳 ${tag(e.pid)} lured away your scientists: −${fmt(e.sp)} science points`, 'bad');
+    if (e.d === 'barrage') feed(`🎯 ${tag(e.pid)} concentrated its artillery on you`, 'bad');
+    if (e.d === 'exchange') feed(`🤝 ${tag(e.pid)} shared research with you: +${fmt(e.sp)} science points`, 'good');
   } else if (e.d === 'coup' && e.ok) feed(`🎭 ${tag(e.pid)} staged a coup in ${tag(e.target)}`);
-  else if (e.d === 'rebels' && e.ok) feed(`✊ ${tag(e.pid)} funded the <b>${esc(e.name)}</b> inside ${tag(e.target)}`);
   else if (e.d === 'betray') feed(`🗡️ ${tag(e.pid)} betrayed ${tag(e.target)}`);
 }
 
@@ -485,6 +631,43 @@ function nextBanner() {
   el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
   setTimeout(nextBanner, 1700);
 }
+// hints on the road to the bomb: halfway there, affordable now, and a glowing Projects button while it is
+const nukeHint = {};
+function nuclearHints(p) {
+  if (!p?.alive || st.phase !== 'play') return;
+  let glow = false;
+  for (const k of ['nukeprog', 'enrichproj', 'silos']) {
+    if (!projShown(p, k)) continue;
+    const lock = projLock(p, k), cost = p.prices?.proj?.[k] ?? PROJECTS[k].base, J = PROJECTS[k], h = nukeHint[k] ||= {};
+    if (lock && lock !== 'Not enough money') continue;
+    const frac = p.gold / cost;
+    if (frac >= 1) {
+      glow = true;
+      if (!h.ok && (!h.t || performance.now() - h.t > 45000)) {
+        h.ok = true; h.t = performance.now();
+        const why = k === 'nukeprog' ? 'Open Projects (P) to restore your nuclear arsenal.' : k === 'enrichproj' ? `Open Projects (P) or Nuclear Command (N) for ${p.proj?.enrichproj ? 'one more plant' : 'three plants at once'}.` : 'Open Projects (P) to rebuild your silos.';
+        if (k === 'nukeprog') { banner('☢️ THE BOMB IS WITHIN REACH', `You can afford ${J.name} ($${fmt(cost)}).`, '#ffd84a'); audio.sting?.(); }
+        feed(`${J.icon} You can afford <b>${J.name}</b> ($${fmt(cost)}). ${why}`, 'gold');
+        pop($('openProjects'), `${J.icon} affordable!`, '#ffd84a', true);
+      }
+    } else {
+      if (frac < 0.9) h.ok = false;
+      if (k === 'nukeprog' && frac >= 0.5 && !h.half) { h.half = true; feed(`☢️ Halfway to <b>${J.name}</b>: $${fmt(cost - p.gold)} to go.`); }
+    }
+  }
+  $('openProjects')?.classList.toggle('nukeglow', glow);
+}
+// the Directorate awakens: a long, unmissable alarm (7 seconds) with a short message
+function awaken() {
+  const el = $('awaken'); if (!el) return;
+  el.innerHTML = `<div class="aw-eye"></div><div class="aw-t1">THE DIRECTORATE AWAKENS</div><div class="aw-t2">It strikes back. Unite, or fall.</div><div class="aw-t3">New projects to cripple it are open in Grand Projects (P).</div><div class="aw-bar"><i></i></div>`;
+  el.classList.remove('hidden', 'aw-out'); void el.offsetWidth; el.classList.add('aw-on');
+  audio.sting?.(); audio.airSiren?.(7, 0.12); setTimeout(() => audio.alarm?.(), 900); R.shake = Math.max(R.shake || 0, 8);
+  const done = () => { el.classList.add('aw-out'); setTimeout(() => { el.classList.add('hidden'); el.classList.remove('aw-on', 'aw-out'); }, 700); };
+  clearTimeout(awaken.t); awaken.t = setTimeout(done, 7000);
+  el.onclick = () => { if (el.classList.contains('aw-on') && performance.now() - awaken.at > 3000) { clearTimeout(awaken.t); done(); } };
+  awaken.at = performance.now();
+}
 function flash(c) { const f = $('flash'); f.style.background = `radial-gradient(circle, ${c}, transparent 70%)`; f.classList.remove('go'); void f.offsetWidth; f.classList.add('go'); }
 function feed(html, cls = '') { const el = document.createElement('div'); el.className = 'fi ' + cls; el.innerHTML = html; $('feed').prepend(el); while ($('feed').children.length > 7) $('feed').lastChild.remove(); setTimeout(() => el.remove(), 12000); return el; }
 function toast(msg, actions) {
@@ -501,6 +684,7 @@ const txtCache = new Map();
 function setText(id, v) { if (txtCache.get(id) === v) return; txtCache.set(id, v); const el = $(id); if (el) el.textContent = v; }
 function setHtmlId(id, v) { if (txtCache.get(id) === v) return; txtCache.set(id, v); const el = $(id); if (el) el.innerHTML = v; }
 function setStyle(id, prop, v) { const key = id + '.' + prop; if (txtCache.get(key) === v) return; txtCache.set(key, v); const el = $(id); if (el) el.style[prop] = v; }
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const commas = n => Math.abs(n) < 1e21 ? String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',') : n.toExponential(3);
 function updateHud(dt) {
   if (!st) return;
@@ -513,27 +697,30 @@ function updateHud(dt) {
   const nowH = performance.now();
   if (nowH - lastHudFast < 200 && lastHud) return;
   lastHudFast = nowH;
-  updateBuildUi();
   setStyle('lflag', 'background', `rgb(${p.color})`); setStyle('lflag', 'color', `rgb(${p.color})`);
-  setText('lname', p.name); setText('lrank', `${DOCTRINES[p.doctrine]?.icon || ''} ${RANKS[p.level - 1]}`);
-  const prev = p.level > 1 ? xpForLevel(p.level - 1) : 0, nxt = xpForLevel(p.level);
-  const xpPct = p.level >= RANKS.length ? 100 : Math.max(0, Math.min(100, (p.xp - prev) / (nxt - prev) * 100));
-  setStyle('xpfill', 'width', xpPct.toFixed(1) + '%'); setText('xptext', p.level >= RANKS.length ? 'MAX RANK' : `${fmt(p.xp)} / ${fmt(nxt)} XP`);
+  setText('lname', p.name); setText('lrank', ORIGINS[p.origin] ? `${ORIGINS[p.origin].icon} ${ORIGINS[p.origin].name}` : `${DOCTRINES[p.doctrine]?.icon || ''} ${DOCTRINES[p.doctrine]?.name || ''}`);
   setText('troops', sol(p.troops + (p.front || 0)));
   if (!$('reserves')) { const rf = document.createElement('div'); rf.id = 'reserves'; rf.className = 'reserves'; $('troopfill').parentElement.after(rf); }
   setHtmlId('reserves', `Reserves <b>${sol(p.troops)}</b> · At the front <b class="atf">${sol(p.front || 0)}</b>`); setStyle('troopfill', 'width', Math.min(100, p.troops / p.maxTroops * 100).toFixed(1) + '%');
   setText('land', fmt(p.tiles)); setText('share', `${(p.tiles / landTotal * 100).toFixed(1)}% of world · +${sol(p.growth)} soldiers/s`);
   { const parts = []; if (p.pop) parts.push(`<span title="Your people. Population fills the recruit pool, so a bigger, healthier nation fields a bigger army and earns more. Healthcare speeds growth; famine, war losses and nukes shrink it.">Population ${fmt(p.pop)}${p.popGrowth != null ? ` · <span style="color:${p.popGrowth >= 0 ? '#9fd39a' : '#ff8a65'}">${p.popGrowth >= 0 ? '+' : ''}${(+p.popGrowth).toFixed(1)}%/yr</span>` : ''}</span>${p.famine > 0 ? ` · <span style="color:#ff8a65;font-weight:700">🌾 Famine −${(p.famine * 8).toFixed(1)}%/min${p.popLoss > 0.005 ? ` (${Math.round(p.popLoss * 100)}% starved)` : ''}</span>` : ''}`); const mech = []; if (p.tanks) mech.push(`🚜 ${p.tanks.toLocaleString('en-US')} tanks`); if (p.planes) mech.push(`✈️ ${p.planes.toLocaleString('en-US')} aircraft`); if (p.recruits != null) parts.push(`<span title="Recruits: people of fighting age ready to be called up. They flow into your reserves; the Military budget raises mobilization.">Recruits ${fmt(p.recruits)}${p.mobil != null ? ` · mobilization ${(+p.mobil).toFixed(1)}%` : ''}</span>`); if (mech.length) parts.push(mech.join(' · ')); if (p.auto > 0) parts.push(`<span title="Robots work factories and fill the ranks: automation raises output, and robot troops fight without drawing on your population.">🤖 Automation ${Math.round(p.auto)}%${p.robots ? ` · ${sol(p.robots)} robot troops` : ''}</span>`); setHtmlId('pop', parts.join('<br>')); }
-  setText('towns', `${p.cities} · ${p.banks} · ${p.ports || 0}`);
-  setStyle('stab', 'width', p.stability + '%'); setStyle('infamy', 'width', p.infamy + '%');
+  setText('towns', `${p.cities} · ${p.improved || 0}`);
+  setStyle('stab', 'width', p.stability + '%'); setText('stabv', Math.round(p.stability));
+  { const k = (p.stability - 50) / 50, m = v => (v >= 0 ? '+' : '−') + Math.abs(Math.round(v)) + '%';
+    setText('stabfx', k >= 0 ? `${m(25 * k)} income · ${m(20 * k)} recruits · ${m(10 * k)} morale` : `${m(50 * k)} income · ${m(60 * k)} recruits · ${m(25 * k)} morale${p.stability < 20 ? ' · DESERTIONS' : ''}`);
+    const sm = $('stabm'); if (sm) sm.className = 'meter ' + (p.stability < 25 ? 'crit' : p.stability < 45 ? 'warn' : p.stability > 75 ? 'great' : ''); }
   setText('ratiot', '· ' + sol(p.troops * ratio) + ' soldiers');
-  { const yr = p.year ?? st.year; setText('tyear', yr ? `📅 ${Math.floor(yr)}` : ''); }
-  setText('tinc', `+$${fmt(p.income)}/s${p.interest ? ` · interest ${(p.interest * 100).toFixed(2)}%/s` : ''}`);
+  { const yr = st.year ?? p.year; if (yr) { const m = Math.floor((yr % 1) * 12 + 1e-6); setText('tyear', `📅 ${MONTHS[m]} ${Math.floor(yr)}`); } }
+  { const ready = !p.offer && !p.autoSci && p.prices && p.sp >= p.prices.draw, pend = !!p.offer?.length && !p.autoSci;
+    setHtmlId('tsci', `🔬 <b>${fmt(p.sp || 0)}</b> SP <span>+${fmt(p.spRate || 0)}/s</span>${p.autoSci ? ' · <em>📋 auto</em>' : pend ? ' · <em>choose a discovery!</em>' : ready ? ' · <em>discovery ready</em>' : ''}`);
+    const hot = ready || pend; $('openTech').classList.toggle('ready', hot); $('tsci').classList.toggle('ready', hot); }
+  updateRegimeHud();
+  setText('tinc', `${p.income >= 0 ? '+' : '−'}$${fmt(Math.abs(p.income))}/s · tax ${Math.round((p.tax ?? 0.3) * 100)}%${p.interest ? ` · interest ${(p.interest * 100).toFixed(2)}%/s` : ''}`);
   const fx = [];
   const t = st.tick, left = k => Math.ceil((p.fx[k] - t) / 10);
-  if (p.fx.propaganda > t) fx.push(`📢 Propaganda ${left('propaganda')}s`);
-  if (p.fx.smuggle > t) fx.push(`🚢 Smuggling ${left('smuggle')}s`);
-  if (p.fx.martial > t) fx.push(`🚨 Martial law ${left('martial')}s`);
+  const FXN = { broadcast: '📻 Broadcast', festival: '🌾 Festival', fieldhosp: '💉 Field hospitals', fortify: '🧱 Fortified', railpush: '🚂 Rail surge', recon: '🛰️ Recon' };
+  for (const k in FXN) if (p.fx[k] > t) fx.push(`${FXN[k]} ${left(k)}s`);
+  if (p.extra?.mil || p.extra?.soc) fx.push('💡 Eureka ready');
   const unit = unitBadge(p); if (unit) fx.push(unit);
   for (const a of p.allies) fx.push(`🤝 ${esc(P(a).name)}`);
   if (p.stability < 30) fx.push(`<span class="fx bad">⚠️ Unrest</span>`);
@@ -547,7 +734,7 @@ function updateHud(dt) {
     const s = Math.max(0, Math.ceil((st.spawnTicks - st.tick) / 10));
     setHtmlId('phase', `${p.spawned ? 'Homeland chosen' : 'CHOOSE YOUR HOMELAND'} · ${s}s<small>Click any land to plant your flag. Click again to move.</small>`);
   } else if (!p.alive && st.phase !== 'over') setHtmlId('phase', `SPECTATING<small>You were eliminated</small>`);
-  else setHtmlId('phase', armed && armed.kind !== 'build' ? `<small style="color:#ffcf6a">${armedHint()} · Esc to cancel</small>` : '');
+  else setHtmlId('phase', armed ? `<small style="color:#ffcf6a">${armedHint()} · Esc to cancel</small>` : '');
   if (st.doomsday) {
     const s = Math.max(0, Math.ceil((st.doomsday.at - st.tick) / 10));
     $('doom').classList.remove('hidden');
@@ -568,7 +755,9 @@ function updateHud(dt) {
       if (canAlly && q.id !== me && !q.allies.includes(me)) { const ai = allyInfo(q.id); if (ai) ab = `<span class="ally-btn" data-ally="${q.id}" style="margin-left:4px;padding:0 5px;border-radius:6px;border:1px solid #3a5288;font-size:10.5px;cursor:pointer;color:#bfe3ff">🤝${pct(ai.odds)}%</span>`; }
       return `<div class="brow ${q.id === me ? 'me' : ''}" data-id="${q.id}"><span class="rk">${rk}</span><div class="sw" style="background:rgb(${q.color})"></div><span class="n">${q.allies.includes(me) ? '🤝 ' : ''}${q.bot ? '' : '🧑 '}${esc(q.name)}</span>${ab}<span class="pct">${(q.tiles / landTotal * 100).toFixed(1)}%</span></div>`;
     }).join('');
-    const boardHtml = rows + (list.length > show.length ? `<div class="brow more" style="opacity:.55;font-size:11px;justify-content:center">+${list.length - show.length} more nations</div>` : '');
+    const RG = st.regime; let rrow = '';
+    if (RG && !RG.collapsed) rrow = `<div class="brow regime" title="The Sovereign Directorate never negotiates: no peace, no alliances, no diplomacy."><span class="rk">🏴</span><div class="sw" style="background:rgb(${REGIME.color})"></div><span class="n">${esc(REGIME.name)}</span><span class="pct">${(RG.tiles / landTotal * 100).toFixed(1)}%</span></div>`;
+    const boardHtml = rrow + rows + (list.length > show.length ? `<div class="brow more" style="opacity:.55;font-size:11px;justify-content:center">+${list.length - show.length} more nations</div>` : '');
     if (boardHtml !== lastBoardSig && !$('blist').matches(':hover')) {
       lastBoardSig = boardHtml; $('blist').innerHTML = boardHtml;
       $('blist').querySelectorAll('.brow[data-id]').forEach(el => el.onclick = ev => {
@@ -577,10 +766,27 @@ function updateHud(dt) {
         const q = P(+el.dataset.id); if (q.capital >= 0) R.flyTo(q.capital);
       });
     }
-    renderDecrees(); renderBuild(); renderBudget(); if (!$('tech').classList.contains('hidden')) renderTech();
+    renderCities(); renderBudget(); renderProjects(); renderArsenal(); renderRetal(); R.silos = st.players[me]?.silos || []; if (!$('tech').classList.contains('hidden')) renderScience(); renderCityPanel();
   }
 }
 let crisisSig = '';
+const REGIME_PHASE = ['', 'hollow', 'consolidating', 'awake: on the offensive', 'broken: defending'];
+function regimeWord(s) { return s < 0.35 ? 'hollow' : s < 0.8 ? 'weak' : s < 1.4 ? 'reforming' : s < 2 ? 'strong' : s < 2.5 ? 'formidable' : 'fearsome'; }
+let regimeSig = '';
+function updateRegimeHud() {
+  const el = $('regime'); const RG = st?.regime; if (!el) return;
+  if (!RG || st.phase !== 'play') { el.classList.add('hidden'); return; }
+  el.classList.remove('hidden');
+  const plan = RG.plan && RG.plan.pid === me ? Math.max(0, Math.ceil((RG.plan.at - st.tick) / 10)) : -1;
+  const onMe = (st.rops || []).filter(o => o[0] === me);
+  const html = RG.collapsed ? '🏴 The Sovereign Directorate has collapsed' :
+    `<div class="rgh">🏴 SOVEREIGN DIRECTORATE <span>${(RG.tiles / landTotal * 100).toFixed(1)}% of the world</span></div>` +
+    `<div class="rgs">${RG.broken ? '<b>Broken</b>' : `Strength <b>${regimeWord(RG.str)}</b>`}<div class="rgbar"><div style="width:${Math.min(100, RG.str / 3 * 100).toFixed(1)}%"></div></div>${REGIME_PHASE[RG.phase] || ''} · ${sol(RG.troops || 0)} soldiers</div>` +
+    (plan >= 0 ? `<div class="rgw">${RG.plan.nuke ? '☢️ Warhead aimed at you' : '⚠️ Offensive against you'} in ${plan}s</div>` : '') +
+    (onMe.length ? `<div class="rgw">⚔️ Under attack: ${sol(onMe.reduce((a, o) => a + o[1], 0))} soldiers</div>` : '');
+  if (html !== regimeSig) { regimeSig = html; el.innerHTML = html; el.classList.toggle('alert', plan >= 0 || onMe.length > 0); }
+  el.onclick = () => { const t = RG.plan?.pid === me ? RG.plan.tile : onMe[0]?.[2]; if (t >= 0) R.flyTo(t, Math.max(R.cam.z, 6)); };
+}
 function renderCrises(p) {
   const box = $('crises'); if (!box) return;
   const mine = (st.crises || []).filter(c => c[1] === me);
@@ -604,7 +810,8 @@ function depositLine(tile) {
 }
 function armedHint() {
   if (!armed) return '';
-  if (armed.kind === 'build') return `Click your land to build a ${BUILDINGS[armed.id].name} · Shift-click to place more`;
+  if (armed.kind === 'project') return { megacity: 'Click one of your cities to grant it a Megacity Charter', found: 'Click your own land, at least 6 tiles from any city, to found a new city', revolution: 'Click a rival nation to export the revolution there', climate: 'Click a rival nation to strike it with engineered weather' }[armed.id] || 'Click the target';
+  if (armed.id === 'missile') return 'Click any land to fire a ballistic missile';
   const D = DECREES[armed.id];
   if (armed.id === 'nuke') return 'Click the target for the nuclear strike';
   if (armed.id === 'orbital') return 'Click the target for the orbital laser';
@@ -613,115 +820,284 @@ function armedHint() {
   return D.target === 'tile' ? 'Click your own land' : D.target === 'ally' ? 'Click an ally' : 'Click the target nation';
 }
 
-// ---------------- decrees / build / tech ----------------
+// ---------------- decrees / science / cities ----------------
 const has = (p, t) => p.tech?.includes(t);
-const BICON = { city: '🏙️', fort: '🏰', bank: '🏦', port: '⚓', aa: '🛡️' };
-const bicon = k => BICON[k] || '🏗️';
-// build hotkeys follow BUILDINGS order: 1 Town, 2 Fortress, 3 Bank, 4 Naval Base, 5 Air Defense ...
-const BKEYS = Object.keys(BUILDINGS);
-const buildLocked = (p, k) => BUILDINGS[k].tech && !has(p, BUILDINGS[k].tech) ? `Needs ${TECHS[BUILDINGS[k].tech].name}` : '';
 function coastal(tile, r = 2) {
   const x = tile % world.W, y = (tile / world.W) | 0;
   for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= world.W || yy >= world.H) continue; if (!world.terrain[yy * world.W + xx]) return true; }
   return false;
 }
 function decreeCost(p, d) { return p.prices?.d[d] ?? DECREES[d].cost * MONEY; }
-function buildCost(p, type) { return p.prices?.b[type] ?? BUILDINGS[type].base * MONEY; }
-function techCost(p, t) { return p.prices?.t[t] ?? TECHS[t].cost * MONEY; }
+function decreeSp(p, d) { return p.prices?.dsp?.[d] ?? 0; }
 // don't rebuild a card list under the cursor, so clicks never land on a replaced element
 function setHTML(el, html) { if (el.childElementCount && el.matches(':hover')) return; if (el.innerHTML !== html) el.innerHTML = html; }
-function renderDecrees() {
-  if ($('decrees').classList.contains('hidden') || !st) return;
-  const p = st.players[me];
-  setHTML($('dlist'), Object.entries(DECREES).map(([k, D]) => {
-    const locked = D.tech && !has(p, D.tech);
-    const cost = decreeCost(p, k), cd = Math.ceil(((p.cd[k] || 0) - st.tick) / 10);
-    const dis = locked || p.gold < cost || cd > 0 || st.phase !== 'play' || (D.target === 'ally' && !p.allies.length) || (k === 'doomsday' && st.doomsday);
-    return `<div class="card ${dis ? 'dis' : ''} ${armed?.id === k ? 'armed' : ''}" data-k="${k}"><div class="t">${D.icon} ${D.name}</div><div class="d">${locked ? `Requires ${TECHS[D.tech].name} research.` : D.desc}</div><div class="c">$${fmt(cost)}</div><div class="inf">+${D.infamy} infamy</div>${cd > 0 ? `<div class="cd">${cd}s</div>` : ''}</div>`;
-  }).join(''));
-  $('dlist').querySelectorAll('.card').forEach(el => el.onclick = () => {
-    const k = el.dataset.k, D = DECREES[k];
-    if (el.classList.contains('dis')) { audio.click(); return; }
-    audio.click();
-    if (D.target === 'none') { net.send({ type: 'decree', d: k }); return; }
-    armed = { kind: 'decree', id: k }; R.aimRadius = k === 'nuke' ? 10 : k === 'scorched' ? 8 : k === 'orbital' ? 6 : k === 'shell' ? 5 : k === 'invade' ? 3 : k === 'airstrike' ? 3 : k === 'gravlance' ? 7 : k === 'genesis' ? 5 : 0;
-    $('decrees').classList.add('hidden'); if (k === 'nuke') audio.alarm();
-  });
+const decreeLocked = (p, k) => (DECREES[k].tech && !has(p, DECREES[k].tech)) || (DECREES[k].proj && !p.proj?.[DECREES[k].proj]);
+function decreeDisabled(p, k) {
+  const D = DECREES[k], cost = decreeCost(p, k), spc = decreeSp(p, k), cd = Math.ceil(((p.cd[k] || 0) - st.tick) / 10);
+  return decreeLocked(p, k) || p.gold < cost || (p.sp || 0) < spc || cd > 0 || st.phase !== 'play' || (D.target === 'ally' && !p.allies.length);
 }
-function renderBuild() {
-  if ($('build').classList.contains('hidden') || !st) return;
-  const p = st.players[me];
-  setHTML($('bblist'), Object.entries(BUILDINGS).map(([k, B]) => {
-    const cost = buildCost(p, k), lock = buildLocked(p, k), poor = p.gold < cost; const dis = !!lock || st.phase !== 'play';
-    const hk = BKEYS.indexOf(k) + 1;
-    return `<div class="card ${dis ? 'dis' : ''} ${lock ? 'locked' : ''} ${poor ? 'poor' : ''} ${armed?.id === k ? 'armed' : ''}" data-k="${k}">${hk && hk <= 9 ? `<span class="hk">${hk}</span>` : ''}<div class="t">${bicon(k)} ${B.name}</div><div class="d">${lock ? lock + '. ' : ''}${B.desc}</div><div class="c">$${fmt(cost)}</div><div class="cnt">built ${(p.built && p.built[k]) || 0}</div></div>`;
-  }).join(''));
-  $('bblist').querySelectorAll('.card').forEach(el => el.onclick = () => {
-    if (el.classList.contains('dis')) { audio.click(); return; }
-    armBuild(el.dataset.k);
-  });
+function priceTag(p, k) { const c = decreeCost(p, k), s = decreeSp(p, k); return [c ? '$' + fmt(c) : '', s ? `🔬${fmt(s)}` : ''].filter(Boolean).join(' + ') || 'free'; }
+function renderDecrees() {}
+
+// ----- science: one pool of discoveries from both fields, pick one of three -----
+let sciTab = 'mil', codexOpen = false, sciSig = '';
+function renderScience() {
+  if (!st || $('tech').classList.contains('hidden')) return;
+  const p = st.players[me]; if (!p) return;
+  const yr = st.year || START_YEAR;
+  const tsub = `<b class="spv">🔬 ${fmt(p.sp || 0)}</b> science points · <span>+${fmt(p.spRate || 0)}/s</span>. Spend them to draw three discoveries from Military Science and Society, and keep the one you like.`;
+  if ($('tsub').innerHTML !== tsub) $('tsub').innerHTML = tsub;
+  const n = picksIn(p), era = eraOf(p, 'all', yr), cost = p.prices?.draw ?? 0, offer = p.offer, nextEra = ERAS[era];
+  const pctv = Math.min(100, (p.sp || 0) / Math.max(1, cost) * 100);
+  const avail = TECH_KEYS.filter(k => techAvailable(p, k, yr)).length;
+  const eta = cost > (p.sp || 0) && p.spRate > 0 ? ` · next draw in ${Math.ceil((cost - p.sp) / p.spRate)}s` : '';
+  const btn = offer ? `<button class="btn gold sbtn" data-open="1">Choose your discovery</button>`
+    : avail ? `<button class="btn ${p.sp >= cost ? 'gold' : ''} sbtn" data-draw="1" ${p.sp >= cost ? '' : 'disabled'}>Draw ${3 + (p.extra ? 1 : 0)} discoveries · 🔬${fmt(cost)}</button>`
+      : `<button class="btn sbtn" disabled>Nothing open: next era in ${nextEra ? Math.round(nextEra.year) : '—'}</button>`;
+  const auto = `<div class="sauto"><label class="tgl"><input type="checkbox" id="autoSci" ${p.autoSci ? 'checked' : ''}> 📋 Planning Bureau: draw and choose discoveries automatically</label></div>`;
+  const chips = f => { const seen = new Set(); return (p.tech || []).filter(k => TECHS[k]?.field === f && !seen.has(k) && seen.add(k)).map(k => { const c = TECHS[k].repeat ? repCount(p, k) : 0; return `<span class="chip" data-k="${k}" title="${esc(TECHS[k].name + ': ' + TECHS[k].desc)}">${TECHS[k].icon}${c > 1 ? `<sub>${c}</sub>` : ''}</span>`; }).join(''); };
+  const owned = Object.entries(FIELDS).map(([f, F]) => `<div class="sown2" style="--fc:${F.color}"><div class="sfn">${F.icon} ${F.name}</div><div class="sowned">${chips(f) || '<i>No discoveries yet</i>'}</div></div>`).join('');
+  const pool = `<div class="sfield one"><div class="sera">Era ${era}: <b style="color:${ERAS[era - 1].color}">${ERAS[era - 1].name}</b> · ${n} discoveries${nextEra ? ` · <span title="An era opens when the calendar reaches its year and you hold enough discoveries">next: ${nextEra.name} (${Math.round(nextEra.year)}, ${Math.max(0, nextEra.picks - n)} more)</span>` : ''}${eta}</div>
+    <div class="sbar"><div style="width:${pctv.toFixed(1)}%"></div></div>${btn}${auto}
+    <div class="srep">♻️ Repeatable discoveries (drills, fortification works, fiscal reform...) can turn up in any draw and stack up to 10 times. Key discoveries are favored so you don't miss them.</div>${owned}</div>`;
+  const html = `<div class="sfields">${pool}</div><div class="codexbar"><button class="btn tiny" id="codexBtn">${codexOpen ? 'Hide' : 'Show'} the full codex (${TECH_KEYS.length} discoveries)</button><span class="cx-tabs">${codexOpen ? Object.entries(FIELDS).map(([f, F]) => `<button class="btn tiny ${sciTab === f ? 'gold' : ''}" data-tab="${f}">${F.icon} ${F.short}</button>`).join('') : ''}</span></div>${codexOpen ? codexHtml(p, sciTab, yr) : ''}`;
+  if (html === sciSig) return; sciSig = html;
+  $('tcols').innerHTML = html;
+  $('tcols').querySelectorAll('[data-draw]').forEach(b => b.onclick = () => { audio.click(); net.send({ type: 'draw' }); });
+  $('tcols').querySelectorAll('[data-open]').forEach(b => b.onclick = () => openDraw());
+  const as = $('autoSci'); if (as) as.onchange = () => { audio.click(); net.send({ type: 'auto', sci: as.checked }); pop(as.parentElement, as.checked ? '📋 Bureau at work' : 'You choose again', as.checked ? '#7bed9f' : '#ffb46b'); tutEvent('autosci', as.checked); };
+  $('codexBtn').onclick = () => { codexOpen = !codexOpen; audio.swoosh(); renderScience(); };
+  $('tcols').querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { sciTab = b.dataset.tab; audio.click(); renderScience(); });
 }
-// ---------- build mode (hotkeys 1-5 or a Build card) ----------
-const buildBar = (() => { let el = $('buildbar'); if (!el) { el = document.createElement('div'); el.id = 'buildbar'; el.className = 'hidden'; document.body.append(el); } return el; })();
-const ghost = document.createElement('div'); ghost.id = 'bghost';
-ghost.style.cssText = 'position:fixed;z-index:9;pointer-events:none;padding:3px 8px;border-radius:8px;font:12px/1.3 system-ui,sans-serif;color:#fff;white-space:nowrap;transform:translate(14px,-120%);display:none';
-document.body.append(ghost);
-let shiftHeld = false, lastPtr = null, bbSig = '';
-function nearAnyBuilding(tile, d) {
-  const x = tile % world.W, y = (tile / world.W) | 0;
-  for (const [j] of st.buildings) { const dx = j % world.W - x, dy = ((j / world.W) | 0) - y; if (dx * dx + dy * dy < d * d) return true; }
-  return false;
+function codexHtml(p, f, yr) {
+  return `<div class="codex">${ERAS.map((E, k) => {
+    const list = TECH_KEYS.filter(x => TECHS[x].field === f && TECHS[x].era === k + 1); if (!list.length) return '';
+    return `<div class="cxera"><div class="cxh" style="color:${E.color}">ERA ${k + 1} · ${E.name.toUpperCase()} <small>${E.years}</small></div><div class="cxrow">${list.map(x => {
+      const T = TECHS[x], cnt = T.repeat ? repCount(p, x) : 0, own = T.repeat ? cnt >= (T.max || 10) : has(p, x), av = techAvailable(p, x, yr), why = own ? '' : techBlock(p, x, yr);
+      return `<div class="cx ${own ? 'own' : av ? 'av' : why.startsWith('Closed') ? 'closed' : 'lock'}" data-k="${x}"><b>${T.icon} ${T.name}</b><small>${T.desc}</small>${T.group ? '<i class="fork">rival paths</i>' : ''}${T.repeat ? `<i class="fork">♻️ ${cnt}/${T.max || 10}</i>` : ''}${!own && !av && why ? `<em>${why}</em>` : own ? '<em class="ok">✓ adopted</em>' : '<em class="ok">in the draw pool</em>'}</div>`;
+    }).join('')}</div></div>`;
+  }).join('')}</div>`;
 }
-// '' when the building can go on this tile, otherwise the reason it can't
-function buildProblem(p, k, tile) {
-  const B = BUILDINGS[k]; if (!B || !p) return 'Unknown building';
-  if (st.phase !== 'play') return 'Wait until the war begins';
-  const lock = buildLocked(p, k); if (lock) return lock;
-  if (tile < 0 || !world.terrain[tile]) return 'Must be on land';
-  if (st.owner[tile] !== me) return 'Must be on your land';
-  if (st.buildings.has(tile) || nearAnyBuilding(tile, 4)) return 'Too close to another building';
-  if (B.coastal && !coastal(tile)) return 'Must be on the coast';
-  const c = buildCost(p, k); if (p.gold < c) return `Need $${fmt(c - p.gold)} more`;
+function openTech() { audio.init(); audio.swoosh(); $('tech').classList.remove('hidden'); sciSig = ''; renderScience(); tutEvent('sciopen'); }
+// the 1-of-3 draft
+let drawField = null;
+function openDraw() {
+  const p = st?.players[me]; if (!p?.offer?.length) return;
+  drawField = 'all'; const offer = p.offer;
+  const rr = Math.round((p.prices?.draw || 0) * 0.3);
+  $('draw').classList.remove('hidden');
+  $('draw').innerHTML = `<div class="drawm" style="--fc:#f1d27a"><div class="dh">🔬 SCIENCE</div><div class="ds">Choose one discovery. The others return to the pool.</div>
+    <div class="dcards">${offer.map((k, n) => { const T = TECHS[k], E = ERAS[T.era - 1], F = FIELDS[T.field]; return `<div class="dcard" data-k="${k}" style="animation-delay:${n * 0.08}s;--fc:${F.color}"><div class="dera" style="color:${E.color}">${F.icon} ${F.short} · ${T.repeat ? `♻️ REPEATABLE ${repCount(p, k)}/${T.max || 10}` : `ERA ${T.era} · ${E.name}`}</div><div class="dicon">${T.icon}</div><div class="dname">${T.name}</div><div class="ddesc">${T.desc}</div>${T.group ? '<div class="dfork">Taking this closes its rival paths</div>' : ''}<div class="dkey">${n + 1}</div></div>`; }).join('')}</div>
+    <div class="dfoot"><button class="btn tiny" id="drawReroll" ${(p.sp || 0) >= rr ? '' : 'disabled'}>🎲 Redraw · 🔬${fmt(rr)}</button><button class="btn tiny" id="drawLater">Decide later</button></div></div>`;
+  $('draw').querySelectorAll('.dcard').forEach(el => el.onclick = () => pickDraw(el.dataset.k));
+  $('drawReroll').onclick = () => { audio.click(); net.send({ type: 'reroll' }); };
+  $('drawLater').onclick = () => { $('draw').classList.add('hidden'); drawField = null; };
+  audio.swoosh();
+}
+function pickDraw(k) { if (!drawField) return; net.send({ type: 'pick', field: 'all', t: k }); $('draw').classList.add('hidden'); drawField = null; audio.click(); }
+
+// ----- cities: improvements, focus, names -----
+let cityTile = -1;
+const myCities = () => [...st.buildings].filter(([, b]) => b.type === 'city' && b.owner === me).sort((a, b) => (b[1].capital - a[1].capital) || b[1].lvl - a[1].lvl);
+function impCost(p, k, lvl) { return p.prices?.imp?.[k]?.[lvl] ?? IMPROVEMENTS[k].base * MONEY * Math.pow(3, lvl); }
+const usedLv = b => Object.values(b.imp || {}).reduce((a, v) => a + (v || 0), 0);
+function impProblem(p, k, i, b) {
+  const I = IMPROVEMENTS[k], lvl = b.imp?.[k] || 0;
+  if (I.tech && !has(p, I.tech)) return `Unlock with ${TECHS[I.tech].name}`;
+  if (I.proj && !p.proj?.[I.proj]) return `Needs the ${PROJECTS[I.proj].name} project`;
+  if (I.coastal && !coastal(i, 3)) return 'Coastal cities only';
+  if (lvl >= (I.max || IMP_MAX)) return 'Fully upgraded';
+  if (usedLv(b) >= b.lvl) return 'No room: grow the city';
+  if (p.gold < impCost(p, k, lvl)) return `Need $${fmt(impCost(p, k, lvl) - p.gold)} more`;
   return '';
 }
-function armBuild(k) {
-  const p = st?.players[me]; if (!p || !BUILDINGS[k]) return;
-  if (st.phase !== 'play') { toast('You can build once the war begins.'); return; }
-  const lock = buildLocked(p, k); if (lock) { toast(`${BUILDINGS[k].name}: ${lock}.`); audio.click(); return; }
-  armed = { kind: 'build', id: k }; R.aimRadius = 0; R.showAACoverage = k === 'aa';
-  closeCtx(); for (const id of ['decrees', 'build', 'budget']) $(id).classList.add('hidden');
-  audio.init(); audio.click(); bbSig = ''; updateBuildUi(); lastHud = 0;
+function renderCities() {
+  if ($('cities').classList.contains('hidden') || !st) return;
+  const list = myCities(), p = st.players[me];
+  const on = (p?.autoBuild || 0) > 0, nb = p?.nextBuild;
+  const ab = `<div class="cauto"><label class="tgl big"><input type="checkbox" id="cAutoBuild" ${on ? 'checked' : ''}> 🏗️ <b>Auto construction</b> <span class="muted">· 25% of taxes builds the most useful improvement it can</span></label>` +
+    (on ? `<div class="cautos">Fund <b>$${fmt(p.buildFund || 0)}</b> · +$${fmt(p.buildFlow || 0)}/s${nb ? ` · next: ${IMPROVEMENTS[nb.k]?.icon || ''} ${IMPROVEMENTS[nb.k]?.name || ''} in ${esc(nb.name || 'a city')} at $${fmt(nb.cost)}` : ' · every city is full right now'}</div>` : '') + '</div>';
+  { const box = $('cautobox'); if (box && box.dataset.sig !== ab) { box.dataset.sig = ab; box.innerHTML = ab; const cb = $('cAutoBuild'); if (cb) cb.onchange = () => { net.send({ type: 'tax', build: cb.checked ? 0.25 : 0 }); bud.build = cb.checked ? 0.25 : 0; audio.click(); pop(cb.parentElement, cb.checked ? '🏗️ Builders hired!' : 'Builders sent home', cb.checked ? '#7bed9f' : '#ffb46b'); tutEvent('autobuild', cb.checked); }; } }
+  setHTML($('clist'), list.length ? list.map(([i, b]) => {
+    const used = usedLv(b);
+    return `<div class="crow ${i === cityTile ? 'sel' : ''}" data-t="${i}"><span class="cn">${b.capital ? '⭐ ' : ''}${esc(b.name || 'City')}</span><span class="cl">Lv ${b.lvl}</span><span class="cim">${Object.entries(b.imp || {}).filter(([, v]) => v > 0).map(([k, v]) => IMPROVEMENTS[k].icon + (v > 1 ? `<sub>${v}</sub>` : '')).join('')}${'<i class="slot"></i>'.repeat(Math.max(0, b.lvl - used))}</span><span class="cf">${FOCI[b.focus]?.icon || ''}</span></div>`;
+  }).join('') : '<div class="tag">You hold no cities. Liberate one from the Directorate!</div>');
+  $('clist').querySelectorAll('.crow').forEach(el => el.onclick = () => { openCity(+el.dataset.t, true); });
 }
-function disarm() {
-  armed = null; R.aimRadius = 0; R.showAACoverage = false; R.buildGhost = null;
-  buildBar.classList.add('hidden'); ghost.style.display = 'none'; bbSig = ''; lastHud = 0;
+// ----- grand projects -----
+let projSig = '';
+function projCount(p, k) { return k === 'capital' ? p.ctier || 0 : p.proj?.[k] || 0; }
+function projLock(p, k) {
+  const J = PROJECTS[k];
+  if (J.tech && !has(p, J.tech)) return `Needs ${TECHS[J.tech]?.name || J.tech}`;
+  if (J.req && !p.proj?.[J.req]) return `Needs ${PROJECTS[J.req].name}`;
+  if (J.awake && (st.regime?.phase || 1) < 3) return 'Opens when the Directorate awakens';
+  if (projCount(p, k) >= J.max) return 'Completed';
+  const cd = p.projCd?.[k] || 0; if (cd > st.tick) return `Ready again in ${Math.ceil((cd - st.tick) / 10)}s`;
+  if (k === 'silos' && (p.silos || []).length >= 3) return 'All three silos are standing';
+  if (J.regime && st.regime?.collapsed) return 'The Directorate has fallen';
+  return '';
 }
-function updateBuildUi() {
-  if (!armed || armed.kind !== 'build' || !st) {
-    if (!buildBar.classList.contains('hidden')) { buildBar.classList.add('hidden'); ghost.style.display = 'none'; R.showAACoverage = false; R.buildGhost = null; bbSig = ''; }
-    return;
-  }
-  const p = st.players[me], k = armed.id, B = BUILDINGS[k], c = buildCost(p, k), poor = p.gold < c;
-  const sig = k + (poor ? 1 : 0) + (shiftHeld ? 1 : 0) + '|' + fmt(c);
-  if (sig !== bbSig) {
-    bbSig = sig;
-    buildBar.innerHTML = `<span class="bi">${bicon(k)}</span><span class="bn">Placing ${esc(B.name)}</span><span class="bp ${poor ? 'poor' : ''}">$${fmt(c)}</span><span class="bh">Click your land · Shift to place more · Esc to cancel</span>`;
-    buildBar.classList.toggle('multi', shiftHeld);
-  }
-  buildBar.classList.remove('hidden');
-  if (lastPtr) moveGhost(lastPtr.x, lastPtr.y, lastPtr.tile);
+// a project shows only once its discovery (or the project it builds on) is in hand; one-off programs leave once done
+function projShown(p, k) {
+  const J = PROJECTS[k];
+  if (J.tech && !has(p, J.tech)) return false;
+  if (J.req && !p.proj?.[J.req]) return false;
+  if (J.awake && ((st.regime?.phase || 1) < 3 || st.regime?.collapsed)) return false; // weapons against the Directorate appear when it awakens
+  if (k === 'nukeprog' && p.proj?.nukeprog) return false; // its card makes way for the Enrichment Complex
+  if (k === 'silos' && (p.silos || []).length >= 3) return false; // only needed to rebuild lost silos
+  return true;
 }
-function moveGhost(x, y, tile) {
-  if (!armed || armed.kind !== 'build' || !st) { ghost.style.display = 'none'; return; }
-  const p = st.players[me], k = armed.id, why = buildProblem(p, k, tile), ok = !why;
-  R.buildGhost = { tile, type: k, ok };
-  const html = `${bicon(k)} <b>${esc(BUILDINGS[k].name)}</b> · $${fmt(buildCost(p, k))}${ok ? '' : `<br><span style="color:#ffb3bd">${esc(why)}</span>`}`;
-  if (ghost.innerHTML !== html) ghost.innerHTML = html;
-  ghost.style.background = ok ? 'rgba(20,70,40,.88)' : 'rgba(90,20,30,.88)';
-  ghost.style.border = `1px solid ${ok ? '#7bed9f' : '#ff6b81'}`;
-  ghost.style.left = x + 'px'; ghost.style.top = y + 'px'; ghost.style.display = tile >= 0 ? 'block' : 'none';
+const PERKS = {
+  crisis: { name: 'Crisis Management Agency', icon: '🚨', desc: 'Disaster relief is now paid for you whenever the treasury can afford it. You can switch it off in the Budget tab.' },
+};
+function renderProjects(force) {
+  if ($('projects').classList.contains('hidden') || !st) return;
+  const p = st.players[me]; if (!p) return;
+  const card = k => {
+    const J = PROJECTS[k], n = projCount(p, k), lock = projLock(p, k), cost = p.prices?.proj?.[k] ?? J.base, poor = p.gold < cost;
+    const cnt = J.max > 1 ? `<div class="pcnt">${k === 'capital' ? `stage ${n}/5` : k === 'silos' ? `${(p.silos || []).length}/3 standing` : k === 'abm' && n ? `lvl ${n} · ${p.abm || 0}/${5 * n}` : n ? `×${n}` : ''}${k === 'missiles' && p.missiles ? ` · ${p.missiles} ready` : ''}</div>` : '';
+    const auto = J.auto ? `<label class="pauto1" title="Buy this project automatically whenever it is ready and costs no more than half your treasury"><input type="checkbox" data-auto="${k}" ${p.autoProjSet?.[k] ? 'checked' : ''}> auto</label>` : '';
+    const prog = !lock && poor ? `<div class="pbar"><i style="width:${Math.min(100, p.gold / cost * 100).toFixed(0)}%"></i></div>` : '';
+    return `<div class="card pj ${lock || poor ? 'dis' : 'ready'} ${lock === 'Completed' ? 'done' : ''} ${armed?.id === k ? 'armed' : ''}" data-k="${k}">${cnt}<div class="t">${J.icon} ${k === 'capital' && n < 5 ? CAPITAL_TIERS[n] : J.name}</div>${lock ? `<div class="req">${esc(lock)}</div>` : ''}<div class="c">$${fmt(cost)}</div>${prog}${auto}</div>`;
+  };
+  const sect = (cat, label) => { const ks = PROJECT_KEYS.filter(k => PROJECTS[k].cat === cat && projShown(p, k)); return ks.length ? `<div class="psec">${label}</div>` + ks.map(card).join('') : ''; };
+  const html = `<div class="pauto">Hover a project to read what it does. Tick <b>auto</b> to have it bought for you.</div>` + sect('civ', '🏙️ Civilian') + sect('mil', '⚔️ Military');
+  if (!force && (html === projSig || $('plist').matches(':hover'))) return;
+  projSig = html; $('plist').innerHTML = html;
+  $('plist').querySelectorAll('[data-auto]').forEach(cb => { cb.onclick = e => e.stopPropagation(); cb.onchange = () => { const k = cb.dataset.auto; net.send({ type: 'auto', projKey: k, on: cb.checked }); audio.click(); pop(cb.parentElement, cb.checked ? '🤖 On autopilot' : 'Manual', cb.checked ? '#7bed9f' : '#ffb46b'); if (cb.checked) tutEvent('project'); }; });
+  $('plist').querySelectorAll('.card').forEach(el => el.onclick = () => {
+    const k = el.dataset.k, J = PROJECTS[k], p2 = st.players[me];
+    const lock = projLock(p2, k); audio.click();
+    if (lock) { toast(`${J.name}: ${lock}.`); shake(el); return; }
+    if (p2.gold < (p2.prices?.proj?.[k] ?? J.base)) { toast(`${J.name}: you need $${fmt((p2.prices?.proj?.[k] ?? J.base) - p2.gold)} more.`); shake(el); return; }
+    if (J.target) { armed = { kind: 'project', id: k }; R.aimRadius = k === 'found' ? 6 : 0; $('projects').classList.add('hidden'); return; }
+    net.send({ type: 'project', k }); burst(el, '#ffd84a'); pop(el, '−$' + fmt(p2.prices?.proj?.[k] ?? J.base), '#ffd84a');
+  });
 }
-addEventListener('keyup', e => { if (e.key === 'Shift') { shiftHeld = false; if (armed?.kind === 'build') updateBuildUi(); } });
+wireTips($('plist'), '.card.pj', (p, k) => { const J = PROJECTS[k]; if (!J) return ''; const lock = projLock(p, k); return `<b>${J.icon} ${esc(J.name)}</b><br>${J.desc}${lock ? `<br><span style="color:#ff8a8a">${esc(lock)}</span>` : ''}${J.auto ? '<br><span style="color:#9fd3ff">Can be automated.</span>' : ''}`; });
+// ----- retaliation: warheads inbound on your land -----
+let retal = null;
+function incomingNuke(e) {
+  const p = st.players[me]; if (!p?.alive) return;
+  const now = performance.now();
+  if (!retal || now > retal.until) retal = { by: new Map(), until: 0, first: e.at };
+  retal.by.set(e.pid, (retal.by.get(e.pid) || 0) + 1); retal.until = Math.max(retal.until, now + (e.at - st.tick) * 100); retal.at = Math.max(retal.at || 0, e.at);
+  renderRetal();
+}
+function renderRetal() {
+  const el = $('retal'), p = st?.players?.[me]; if (!el || !p) return;
+  if (!retal || performance.now() > retal.until) { el.classList.add('hidden'); retal = null; return; }
+  const bombs = p.bombs || 0, silos = (p.silos || []).length, inc = [...retal.by.values()].reduce((a, b) => a + b, 0);
+  const who = [...retal.by.keys()], names = who.map(id => id < 0 ? 'the Sovereign Directorate' : esc(P(id).name)).join(', ');
+  const left = Math.max(0, (retal.at - st.tick) / 10).toFixed(1);
+  const can = bombs > 0 && silos > 0, prop = Math.max(1, Math.min(bombs, inc));
+  const html = `<div class="rth">☢️ NUCLEAR ATTACK · ${inc} warhead${inc > 1 ? 's' : ''} inbound · impact in <b id="rtT">${left}</b>s</div><div class="rtb">Launched by ${names}.</div>` +
+    (can ? `<div class="rtbtn"><button class="btn red" data-r="all">Retaliate with everything (${bombs})</button><button class="btn gold" data-r="prop">Proportional response (${prop})</button><button class="btn" data-r="pick">Choose targets…</button><button class="btn" data-r="hold">Hold fire</button></div>`
+      : `<div class="rtb muted">${bombs ? 'You hold no silo to launch from.' : 'You have no warheads to answer with.'}</div><div class="rtbtn"><button class="btn" data-r="hold">Dismiss</button></div>`);
+  if (el.dataset.sig !== html.replace(/<b id="rtT">[^<]*<\/b>/, '')) {
+    el.dataset.sig = html.replace(/<b id="rtT">[^<]*<\/b>/, ''); el.innerHTML = html; el.classList.remove('hidden');
+    el.querySelectorAll('[data-r]').forEach(b => b.onclick = () => {
+      const r = b.dataset.r, pp = st.players[me]; audio.click();
+      if (r === 'all') net.send({ type: 'launch', n: pp.bombs, targets: who, mode: 'capital' });
+      if (r === 'prop') net.send({ type: 'launch', n: Math.max(1, Math.min(pp.bombs, inc)), targets: who, mode: 'capital' });
+      if (r === 'pick') { arsSel = new Set(who); if ($('arsenal').classList.contains('hidden')) toggleDrawer('arsenal'); else renderArsenal(true); }
+      retal = null; el.classList.add('hidden');
+    });
+  } else { const t = $('rtT'); if (t) t.textContent = left; }
+}
+// ----- nuclear arsenal -----
+let arsSig = '', arsSel = new Set(), arsN = 1, arsMode = 'capital', arsArmed = 0, arsFire = 'single';
+const ARS_MODES = { capital: ['🎯 Decapitation', 'Their capital first, then their biggest cities'], cities: ['🏙️ Counter-value', 'Their largest cities'], force: ['⚔️ Counter-force', 'Their ground nearest your lines, to break the front'] };
+function renderArsenal(force) {
+  const btn = $('openArsenal'), p = st?.players?.[me]; if (!btn || !p) return;
+  const show = !!p.proj?.nukeprog || (p.bombs || 0) >= 1;
+  if (btn.classList.contains('hidden') === show) { btn.classList.toggle('hidden', !show); if (show) { btn.classList.add('nukenew'); setTimeout(() => btn.classList.remove('nukenew'), 12000); } }
+  if ($('arsenal').classList.contains('hidden')) return;
+  const foes = st.players.filter(q => q.alive && q.id !== me && !(p.allies || []).includes(q.id)).sort((a, b) => b.tiles - a.tiles);
+  const opts = [...(st.regime && !st.regime.collapsed ? [{ id: -1, name: 'The Sovereign Directorate', tiles: st.regime.tiles }] : []), ...foes];
+  for (const id of [...arsSel]) if (!opts.some(o => o.id === id)) arsSel.delete(id);
+  const bombs = p.bombs || 0, plants = p.plants || 0, prog = p.nukeProg || 0;
+  if (arsFire === 'single') arsN = 1; else arsN = Math.max(Math.min(2, bombs || 1), Math.min(bombs || 1, arsN));
+  const silos = (p.silos || []).length;
+  const eta = plants ? Math.ceil((100 - prog) / plants) : 0; // one month per second
+  const ecost = p.prices?.proj?.enrichproj ?? PROJECTS.enrichproj.base, elock = projLock(p, 'enrichproj');
+  const level = !silos ? ['OFFLINE', 'bad'] : bombs >= 5 ? ['DEFCON 1', 'd1'] : bombs >= 2 ? ['DEFCON 2', 'd2'] : bombs >= 1 ? ['DEFCON 3', 'd3'] : ['DEFCON 4', 'd4'];
+  const heads = bombs ? `<div class="nheads">${'<i>☢️</i>'.repeat(Math.min(bombs, 24))}${bombs > 24 ? `<b>+${bombs - 24}</b>` : ''}</div>` : '<div class="nheads empty">No warheads yet</div>';
+  const head = `<div class="ncmd"><div class="nstat ${level[1]}"><span>${level[0]}</span><small>${silos}/3 silos · ${plants} plant${plants === 1 ? '' : 's'}</small></div>${heads}` +
+    `<div class="nprod"><div class="nbar"><i style="width:${Math.min(100, prog).toFixed(0)}%"></i></div><div class="nprodt">${plants ? `Next warhead <b>${prog.toFixed(0)}%</b> · about <b>${eta}s</b> (+${plants}%/month)` : '<span class="bad">No enrichment plants: nothing is being built.</span>'}</div>` +
+    `<button class="btn tiny gold" id="nEnrich" ${elock || p.gold < ecost ? 'disabled' : ''} title="${elock ? esc(elock) : 'Build an Enrichment Complex now'}">⚛️ ${p.proj?.enrichproj ? '+1 plant' : '+3 plants'} · $${fmt(ecost)}</button></div>` +
+    `<div class="nabm">🛡️ Missile defense: ${p.abmLv ? `level ${p.abmLv}, <b>${p.abm}</b>/${5 * p.abmLv} interceptors` : 'none (Grand Projects)'}</div></div>`;
+  const fm = `<div class="asec">Fire mode</div><div class="nfire"><button class="nseg ${arsFire === 'single' ? 'on' : ''}" data-f="single">🎯 Single warhead<small>one precise strike</small></button><button class="nseg ${arsFire === 'salvo' ? 'on' : ''}" data-f="salvo" ${bombs > 1 ? '' : 'disabled'}>💥 Salvo<small>${bombs > 1 ? 'several at once' : 'needs 2+ warheads'}</small></button></div>`;
+  const tg = `<div class="asec">Targets <span class="muted">(pick one or more; a salvo is shared out between them)</span></div><div class="atg">${opts.map(o => `<label class="atgt ${arsSel.has(o.id) ? 'on' : ''}"><input type="checkbox" data-t="${o.id}" ${arsSel.has(o.id) ? 'checked' : ''}> ${o.id < 0 ? '🏴' : `<i style="background:${col(o.id)}"></i>`} ${esc(o.name)} <small>${fmt(o.tiles)} tiles</small></label>`).join('') || '<i class="muted">No enemies to target</i>'}</div>`;
+  const md = `<div class="asec">Doctrine</div><div class="amode">${Object.entries(ARS_MODES).map(([k, [n, d]]) => `<button class="btn tiny ${arsMode === k ? 'gold' : ''}" data-m="${k}" title="${esc(d)}">${n}</button>`).join('')}<span class="muted">${esc(ARS_MODES[arsMode][1])}</span></div>`;
+  const sizes = [2, 3, 5, 10].filter(n => n < bombs);
+  const cnt = arsFire === 'salvo' && bombs > 1 ? `<div class="asec">Salvo size</div><div class="acnt">${sizes.map(n => `<button class="btn tiny ${arsN === n ? 'gold' : ''}" data-n="${n}">${n}</button>`).join('')}<button class="btn tiny ${arsN === bombs ? 'gold' : ''}" data-n="${bombs}">All ${bombs}</button><input type="range" id="arsN" min="2" max="${bombs}" value="${arsN}"><b id="arsNv">${arsN}</b></div>` : '';
+  const can = bombs > 0 && silos > 0 && arsSel.size > 0;
+  const what = arsN > 1 ? `SALVO OF ${arsN}` : '1 WARHEAD';
+  const fire = `<button class="btn red sbtn nlaunch ${arsArmed > performance.now() ? 'armed' : ''}" id="arsFire" ${can ? '' : 'disabled'}>${arsArmed > performance.now() ? `⚠️ CONFIRM: LAUNCH ${what}` : `☢️ LAUNCH ${what}`}</button><div class="muted small">${!bombs ? 'Warheads come from your enrichment plants.' : !silos ? 'You hold no silo: rebuild the Nuclear Silo Network in Grand Projects.' : !arsSel.size ? 'Pick a target first.' : 'Click twice to launch. Air and missile defenses may shoot some down, and every blast darkens the world\'s sky.'}</div>`;
+  const html = head + fm + tg + md + cnt + fire;
+  if (!force && html === arsSig) return;
+  arsSig = html; $('alist').innerHTML = html;
+  $('alist').querySelectorAll('[data-t]').forEach(el => el.onchange = () => { const id = +el.dataset.t; if (el.checked) arsSel.add(id); else arsSel.delete(id); audio.click(); if (el.checked) pop(el.parentElement, '🎯 Target locked', '#ff8a7a'); renderArsenal(true); });
+  $('alist').querySelectorAll('[data-m]').forEach(el => el.onclick = () => { arsMode = el.dataset.m; audio.click(); renderArsenal(true); });
+  $('alist').querySelectorAll('[data-f]').forEach(el => el.onclick = () => { arsFire = el.dataset.f; if (arsFire === 'salvo') arsN = Math.min(bombs, Math.max(2, arsN)); audio.click(); renderArsenal(true); });
+  $('alist').querySelectorAll('[data-n]').forEach(el => el.onclick = () => { arsN = +el.dataset.n; audio.click(); renderArsenal(true); });
+  const r = $('arsN'); if (r) { r.oninput = () => { arsN = +r.value; $('arsNv').textContent = arsN; }; r.onchange = () => renderArsenal(true); }
+  const en = $('nEnrich'); if (en) en.onclick = () => { audio.click(); net.send({ type: 'project', k: 'enrichproj' }); burst(en, '#7df9e8'); pop(en, '−$' + fmt(ecost), '#ffd84a'); };
+  const f = $('arsFire'); if (f) f.onclick = () => {
+    if (arsArmed < performance.now()) { arsArmed = performance.now() + 4000; audio.alarm?.(); shake(f); renderArsenal(true); setTimeout(() => renderArsenal(true), 4100); return; }
+    arsArmed = 0; audio.init(); net.send({ type: 'launch', n: arsN, targets: [...arsSel], mode: arsMode }); flash('rgba(255,90,40,.35)'); renderArsenal(true);
+  };
+}
+function openCity(i, fly) {
+  const b = st?.buildings.get(i); if (!b || b.owner !== me) return;
+  cityTile = i; $('citypanel').classList.remove('hidden'); renderCityPanel(true); audio.swoosh(); tutEvent('cityopen');
+  if (fly) R.flyTo(i, Math.max(R.cam.z, 7));
+}
+let cityPanelSig = '';
+function renderCityPanel(force) {
+  const el = $('citypanel'); if (!el || el.classList.contains('hidden') || !st) return;
+  const b = st.buildings.get(cityTile), p = st.players[me];
+  if (!b || b.owner !== me) { el.classList.add('hidden'); return; }
+  const used = usedLv(b), slots = b.lvl;
+  const rows = IMP_KEYS.filter(k => !IMPROVEMENTS[k].proj || p.proj?.[IMPROVEMENTS[k].proj] || b.imp?.[k]).map(k => {
+    const I = IMPROVEMENTS[k], lvl = b.imp?.[k] || 0, why = impProblem(p, k, cityTile, b), MX = I.max || IMP_MAX, cost = lvl < MX ? impCost(p, k, lvl) : 0;
+    const dn = lvl ? `<span class="idn"><button class="btn tiny" data-down="${k}" title="Downsize one level (25% refund)">▼</button><button class="btn tiny red" data-demo="${k}" title="Demolish (25% refund)">✖</button></span>` : '';
+    return `<div class="imp ${lvl ? 'has' : ''} ${why ? 'dis' : ''}" data-k="${k}" title="${esc(I.desc)}"><span class="ii">${I.icon}</span><span class="in">${I.name}<small>${I.desc}</small></span><span class="il">${'●'.repeat(lvl)}${'○'.repeat(MX - lvl)}</span><span class="ic">${lvl >= MX ? 'MAX' : (why && !why.startsWith('Need') ? esc(why) : (lvl ? 'Upgrade ' : 'Build ') + '$' + fmt(cost))}</span>${dn}</div>`;
+  }).join('');
+  const html = `<div class="cph"><div><div class="cpn">${b.capital ? '⭐ ' : ''}<span id="cpname">${esc(b.name || 'City')}</span> <button class="btn tiny" id="cpren" title="Rename">✏️</button></div><div class="cps">Level ${b.lvl}/${b.cap || CITY_MAX}${b.ctier ? ` · 🏛️ ${CAPITAL_TIERS[b.ctier - 1]}` : ''} · ${fmt(b.pop || 0)} people · income $${fmt(b.inc || 0)}/s</div><div class="cps">Building levels ${used}/${slots}${b.lvl < (b.cap || CITY_MAX) ? ' · the city levels up as its population grows (about +30% per level)' : ''}</div></div><div class="sx" id="cpx">✕</div></div>
+    <div class="cpf">${Object.entries(FOCI).map(([k, F]) => `<button class="foc ${b.focus === k ? 'on' : ''}" data-f="${k}" title="${esc(F.desc)}">${F.icon} ${F.name}</button>`).join('')}</div>
+    <div class="cpi">${rows}</div>`;
+  const sig = html + p.gold.toString().length;
+  if (!force && (sig === cityPanelSig || el.matches(':hover'))) return;
+  cityPanelSig = sig; el.innerHTML = html;
+  $('cpx').onclick = () => { el.classList.add('hidden'); cityTile = -1; };
+  $('cpren').onclick = () => { const n = prompt('Rename this city', b.name || ''); if (n && n.trim()) net.send({ type: 'rename', tile: cityTile, name: n.trim() }); };
+  el.querySelectorAll('.foc').forEach(x => x.onclick = () => { audio.click(); net.send({ type: 'focus', tile: cityTile, f: x.dataset.f }); });
+  el.querySelectorAll('[data-down],[data-demo]').forEach(x => x.onclick = ev => {
+    ev.stopPropagation(); audio.click();
+    const k = x.dataset.down || x.dataset.demo, all = !!x.dataset.demo;
+    net.send({ type: 'downsize', tile: cityTile, k, all });
+  });
+  el.querySelectorAll('.imp').forEach(x => x.onclick = () => {
+    const k = x.dataset.k, why = impProblem(p, k, cityTile, b);
+    if (why) { toast(`${IMPROVEMENTS[k].name}: ${why}.`); audio.click(); return; }
+    net.send({ type: 'improve', tile: cityTile, k }); audio.click();
+  });
+}
+function cityNear(tile, r = 4, owner = me) {
+  const x = tile % world.W, y = (tile / world.W) | 0; let best = -1, bd = r * r + 0.1;
+  for (const [i, b] of st.buildings) { if (b.type !== 'city' || (owner !== undefined && b.owner !== owner)) continue; const dx = i % world.W - x, dy = ((i / world.W) | 0) - y, d = dx * dx + dy * dy; if (d < bd) { bd = d; best = i; } }
+  return best;
+}
+function nearCityName(tile) { const i = cityNear(tile, 40, undefined); return i >= 0 ? st.buildings.get(i).name || 'a city' : 'your border'; }
+// kept for older code paths: there is no build mode any more
+function disarm() { armed = null; R.aimRadius = 0; R.showAACoverage = false; R.buildGhost = null; lastHud = 0; }
+function updateBuildUi() {}
+function moveGhost() {}
+let shiftHeld = false, lastPtr = null;
+addEventListener('keyup', e => { if (e.key === 'Shift') shiftHeld = false; });
 addEventListener('blur', () => { shiftHeld = false; });
 
 // ---------- alliance odds ----------
@@ -766,79 +1142,6 @@ function reasonsHtml(r) {
 }
 const pct = x => Math.round((x > 1 ? x / 100 : x) * 100);
 
-function forkTaken(p, t) { const g = TECHS[t].group; return !!g && !has(p, t) && p.tech.some(x => TECHS[x].group === g); }
-function canResearch(p, t) {
-  const T0 = TECHS[t]; if (has(p, t) || forkTaken(p, t)) return false;
-  if (T0.req && !T0.req.every(x => has(p, x))) return false;
-  return T0.tier === 1 || p.tech.some(x => TECHS[x].branch === T0.branch && TECHS[x].tier === T0.tier - 1);
-}
-function renderTech() {
-  if (!st) return; const p = st.players[me];
-  const nb = Object.keys(BRANCHES).length; $('tcols').style.setProperty('--tcn', nb); $('tcols').classList.toggle('six', nb >= 6);
-  if (innerWidth > 1100) $('tcols').style.gridTemplateColumns = `repeat(${nb}, minmax(0, 1fr))`; else $('tcols').style.gridTemplateColumns = '';
-  $('tcols').innerHTML = Object.entries(BRANCHES).map(([b, B]) => {
-    const rows = [];
-    for (let tier = 1; tier <= 5; tier++) {
-      const opts = Object.entries(TECHS).filter(([, t]) => t.branch === b && t.tier === tier); if (!opts.length) continue;
-      rows.push(`<div class="trow ${opts.length > 1 ? 'fork' : ''}">${opts.length > 1 ? '<div class="fork-tag">CHOOSE ONE</div>' : ''}` + opts.map(([k, t]) => {
-        const owned = has(p, k), lockedOut = forkTaken(p, k), avail = canResearch(p, k), cost = techCost(p, k), cant = avail && p.gold < cost;
-        return `<div class="tnode ${owned ? 'owned' : lockedOut ? 'closed' : avail ? 'avail' : 'locked'} ${cant ? 'cant' : ''}" data-k="${k}"><div class="tn">${t.icon} ${t.name}</div><div class="td">${t.desc}</div><div class="tc">${owned ? '✓ Researched' : lockedOut ? '✕ Path not taken' : '$' + fmt(cost)}</div>${!owned && !lockedOut && t.req && !t.req.every(x => has(p, x)) ? `<div class="td" style="color:#ff9f80">Needs ${t.req.map(x => TECHS[x].name).join(' + ')}</div>` : ''}</div>`;
-      }).join('') + '</div>');
-    }
-    return `<div class="tcol" style="--bc:${B.color}"><h3 style="color:${B.color}">${B.name}</h3>${rows.join('')}</div>`;
-  }).join('');
-  $('tcols').querySelectorAll('.tnode.avail').forEach(el => el.onclick = () => {
-    const k = el.dataset.k, t = TECHS[k], cost = techCost(st.players[me], k);
-    if (st.players[me].gold < cost) { toast(`Need $${fmt(cost)} for ${t.name}.`); audio.lose(); return; }
-    net.send({ type: 'research', t: k });
-  });
-}
-// ---------- why-can't-I-buy-this tooltips ----------
-const techName = k => TECHS[k]?.name || k;
-function techWhy(p, k) {
-  const T0 = TECHS[k]; if (!T0) return '';
-  if (has(p, k)) return '✓ Already researched.';
-  if (forkTaken(p, k)) { const other = p.tech.find(x => TECHS[x].group === T0.group); return `You chose ${techName(other)} in this row, so this path is closed for the rest of the match.`; }
-  const lines = [];
-  if (T0.tier > 1 && !p.tech.some(x => TECHS[x].branch === T0.branch && TECHS[x].tier === T0.tier - 1)) {
-    const above = Object.entries(TECHS).filter(([, t]) => t.branch === T0.branch && t.tier === T0.tier - 1).map(([x]) => techName(x));
-    lines.push(above.length > 1 ? `Research one of: ${above.join(' or ')} first.` : `Research ${above[0]} first.`);
-  }
-  if (T0.req && !T0.req.every(x => has(p, x))) lines.push(`Needs ${T0.req.map(techName).join(' + ')} (missing: ${T0.req.filter(x => !has(p, x)).map(techName).join(', ')}).`);
-  const cost = techCost(p, k);
-  if (p.gold < cost) lines.push(`Need $${fmt(cost - p.gold)} more (costs $${fmt(cost)}; prices rise as the world economy grows).`);
-  if (T0.group && !lines.length) lines.push('Choosing this locks the other options in this row.');
-  return lines.length ? lines.join('<br>') : `Click to research for $${fmt(cost)}.`;
-}
-function buildWhy(p, k) {
-  const B = BUILDINGS[k]; if (!B) return '';
-  const lines = [];
-  if (st.phase !== 'play') lines.push('Wait until the war begins.');
-  if (B.tech && !has(p, B.tech)) lines.push(`Research ${techName(B.tech)} first.`);
-  const cost = buildCost(p, k);
-  if (p.gold < cost) lines.push(`Need $${fmt(cost - p.gold)} more (costs $${fmt(cost)}).`);
-  if (B.coastal) lines.push('Must be placed on your land within 2 tiles of the sea.');
-  lines.push('Must be at least 4 tiles from another building.');
-  const hk = BKEYS.indexOf(k) + 1;
-  return (lines.length > (B.coastal ? 2 : 1) ? '' : `Click${hk && hk <= 9 ? ` (or press ${hk})` : ''}, then click your land to build. Shift-click to place several.<br>`) + lines.join('<br>');
-}
-function decreeWhy(p, k) {
-  const D = DECREES[k]; if (!D) return '';
-  const lines = [];
-  if (st.phase !== 'play') lines.push('Wait until the war begins.');
-  if (D.tech && !has(p, D.tech)) lines.push(`Research ${techName(D.tech)} first.`);
-  const cost = decreeCost(p, k);
-  if (p.gold < cost) lines.push(`Need $${fmt(cost - p.gold)} more (costs $${fmt(cost)}).`);
-  const cd = Math.ceil(((p.cd?.[k] || 0) - st.tick) / 10); if (cd > 0) lines.push(`Ready in ${cd}s.`);
-  if (D.target === 'ally' && !p.allies?.length) lines.push('You need an ally to betray.');
-  if (k === 'doomsday' && st.doomsday) lines.push('A Doomsday Device is already arming somewhere.');
-  if (k === 'invade') lines.push('Needs a coastline you own and a sea route to the target shore.');
-  if (k === 'shell') lines.push('Target an enemy coast within 25 tiles of one of your Naval Bases.');
-  if (k === 'rebels') lines.push('Target nation needs 80+ tiles.');
-  const blocked = lines.some(l => !l.startsWith('Needs a coast') && !l.startsWith('Target'));
-  const how = D.target === 'none' ? 'Click to issue.' : D.target === 'tile' ? 'Click, then click the target on the map.' : D.target === 'ally' ? 'Click, then click the ally.' : 'Click, then click the target nation.';
-  return (blocked ? '' : how + '<br>') + lines.join('<br>');
-}
 const hovertip = (() => { let el = $('hovertip'); if (!el) { el = document.createElement('div'); el.id = 'hovertip'; el.className = 'hovertip hidden'; document.body.append(el); } return el; })();
 function wireTips(container, sel, why) {
   if (!container) return;
@@ -853,29 +1156,14 @@ function wireTips(container, sel, why) {
   });
   container.addEventListener('mouseleave', () => hovertip.classList.add('hidden'));
 }
-wireTips($('tcols'), '.tnode', techWhy);
-wireTips($('bblist'), '.card', buildWhy);
-wireTips($('dlist'), '.card', decreeWhy);
 
 
 // ---------------- national budget ----------------
-const BKEYS5 = ['military', 'health', 'infra', 'research', 'police'];
-const BUDGET_DEF = SIMNS.BUDGET || {
-  military: { name: 'Military', icon: '🎖️', desc: 'Mobilization, troop growth and the army cap.' },
-  health: { name: 'Healthcare', icon: '🏥', desc: 'Population growth, plague and famine resistance.' },
-  infra: { name: 'Infrastructure', icon: '🏗️', desc: 'Income growth, cheaper buildings, faster logistics.' },
-  research: { name: 'Research & Education', icon: '🎓', desc: 'Cheaper research over time.' },
-  police: { name: 'Police & Intelligence', icon: '🕵️', desc: 'Stability, resistance to coups, bribes and rebels.' },
-};
-const BUDGET_PRESETS = SIMNS.BUDGET_PRESETS || {
-  balanced: { name: 'Balanced', alloc: { military: 0.25, health: 0.2, infra: 0.25, research: 0.15, police: 0.15 } },
-  war: { name: 'War Footing', alloc: { military: 0.6, health: 0.1, infra: 0.15, research: 0.05, police: 0.1 } },
-  welfare: { name: 'Welfare State', alloc: { military: 0.1, health: 0.4, infra: 0.25, research: 0.15, police: 0.1 } },
-  tech: { name: 'Tech Race', alloc: { military: 0.15, health: 0.15, infra: 0.2, research: 0.45, police: 0.05 } },
-  iron: { name: 'Iron Fist', alloc: { military: 0.35, health: 0.05, infra: 0.15, research: 0.05, police: 0.4 } },
-};
-const PRESET_TIPS = { balanced: 'A bit of everything. Safe default.', war: 'Pour money into the army: more recruits and faster troop growth, slower everything else.', welfare: 'Healthier, faster-growing, happier population. Weak army.', tech: 'Research gets steadily cheaper. Good before the Space Age.', iron: 'Police state: rock-solid stability and coup protection, unhappy and slow-growing people.' };
-const bud = { alloc: null, spend: 0.3, dragUntil: 0, sendT: 0, built: false };
+const BKEYS5 = ['military', 'health', 'research'];
+const BUDGET_DEF = SIMNS.BUDGET;
+const BUDGET_PRESETS = SIMNS.BUDGET_PRESETS;
+const PRESET_TIPS = { balanced: 'A bit of everything. Safe default.', war: 'Pour money into the army: more recruits and faster troop growth, slower everything else.', welfare: 'Healthier, faster-growing, happier population. Weak army.', tech: 'Research gets steadily cheaper. Good before the Space Age.', iron: 'Security state: a big army and rock-solid order, but slow growth and little science.' };
+const bud = { alloc: null, spend: 0.3, tax: 0.3, build: 0.25, dragUntil: 0, sendT: 0, taxT: 0, built: false };
 function budNorm(a) { const s = BKEYS5.reduce((t, k) => t + Math.max(0, a[k] || 0), 0) || 1; const o = {}; for (const k of BKEYS5) o[k] = Math.max(0, a[k] || 0) / s; return o; }
 function budSetOne(k, v) {
   const a = bud.alloc; v = Math.max(0, Math.min(1, v));
@@ -885,37 +1173,64 @@ function budSetOne(k, v) {
 }
 function budSend() {
   clearTimeout(bud.sendT);
-  bud.sendT = setTimeout(() => { net?.send({ type: 'budget', alloc: { ...bud.alloc }, spend: bud.spend }); }, 150);
+  tutEvent('budget');
+  bud.sendT = setTimeout(() => { net?.send({ type: 'budget', alloc: { ...bud.alloc }, reserve: Math.max(0, 1 - bud.spend - bud.build) }); }, 150);
+}
+function taxSend() {
+  clearTimeout(bud.taxT);
+  tutEvent('budget');
+  bud.taxT = setTimeout(() => { net?.send({ type: 'tax', tax: bud.tax, build: bud.build }); }, 150);
 }
 function budBusy() { return performance.now() < bud.dragUntil; }
+// stability per second from the tax rate, the same curve as the simulation: 30% is the break-even
+function taxStabDrift(tx) { const over = Math.max(0, tx - 0.3); return tx <= 0.3 ? (0.3 - tx) * 3 : -(over * 1.2 + over * over * 8); }
 function buildBudgetDom() {
   const box = $('bglist'); if (!box) return;
-  box.innerHTML = `<div class="bspend"><div class="bsl">Spend <b id="bspv">30%</b> of income on the budget</div>` +
-    `<input id="bspend" type="range" min="0" max="80" value="30"><div class="bsflow"><span>💼 Budget <b id="bsflow">$0/s</b></span><span>🏦 Treasury <b id="btflow">$0/s</b></span></div></div>` +
+  box.innerHTML = `<div class="bsec">INCOME</div><div class="bspend"><div class="bsl">Tax rate <b id="btaxv">30%</b> <span id="btaxh"></span></div>` +
+    `<input id="btax" type="range" min="5" max="100" value="30"><div class="bsflow"><span title="Taxes = population × prosperity × tax rate">🧾 Taxes <b id="bgross">$0/s</b></span><span id="bprosw">📈 Prosperity <b id="bpros">1.00</b> <small id="bprosr"></small></span></div></div>` +
+    `<div class="bsec">WHERE YOUR MONEY GOES</div>` +
+    `<div class="bflowbar" id="bflowbar"><div class="bf-res"></div><div class="bf-min"></div><div class="bf-bld"></div></div>` +
+    `<div class="bspend"><div class="bsl">🏦 Reserves <b id="bresv">45%</b> of taxes, saved in your treasury</div>` +
+    `<input id="bres" type="range" min="0" max="100" value="45"><div class="bsflow"><span>🏦 To treasury <b id="btflow">$0/s</b></span><span>💼 To ministries <b id="bsflow">$0/s</b></span></div>` +
+    `<div class="bsflow"><span id="bbuildl">🏗️ Auto construction <b id="bflow">$0/s</b> <small class="muted">(25% of taxes · switch it in the Cities tab)</small></span></div></div>` +
+    `<div class="bauto" id="bauto"></div>` +
+    `<div class="bsec">MINISTRIES</div>` +
     `<div class="bbar" id="bbar">${BKEYS5.map(k => `<div class="bseg bseg-${k}" data-k="${k}"></div>`).join('')}</div>` +
     `<div class="brows">${BKEYS5.map(k => { const D = BUDGET_DEF[k] || { name: k, icon: '•' }; return `<div class="brow2" data-k="${k}" title="${esc(D.desc || '')}">` +
       `<div class="bh2"><span class="bic">${D.icon}</span><span class="bnm">${esc(D.name)}</span><span class="bpc" id="bpc-${k}">0%</span><span class="bms" id="bms-${k}">$0/s</span></div>` +
-      `<input class="bsl2 bseg-${k}" type="range" min="0" max="100" value="20" data-k="${k}"><div class="bfx" id="bfx-${k}"></div></div>`; }).join('')}</div>` +
+      `<input class="bsl2 bseg-${k}" type="range" min="0" max="100" value="33" data-k="${k}"><div class="bfx" id="bfx-${k}"></div></div>`; }).join('')}</div>` +
     `<div class="bpre">${Object.entries(BUDGET_PRESETS).map(([k, v]) => `<button data-pre="${k}" title="${esc(PRESET_TIPS[k] || '')}">${esc(v.name)}</button>`).join('')}</div>`;
   const hold = () => { bud.dragUntil = performance.now() + 1500; };
-  const sp = $('bspend');
-  sp.oninput = () => { hold(); bud.spend = +sp.value / 100; budSend(); budPaint(); };
+  const rs = $('bres');
+  rs.oninput = () => { hold(); const r = Math.min(+rs.value / 100, 1 - bud.build); bud.spend = Math.max(0, 1 - bud.build - r); budSend(); budPaint(); audio.tick?.(); };
+  const tx = $('btax'); tx.oninput = () => { hold(); bud.tax = +tx.value / 100; taxSend(); budPaint(); audio.tick?.(); };
   box.querySelectorAll('.bsl2').forEach(el => {
     el.oninput = () => { hold(); budSetOne(el.dataset.k, +el.value / 100); budSend(); budPaint(true); };
   });
   box.querySelectorAll('input').forEach(el => { el.onpointerdown = hold; el.onpointerup = hold; });
   box.querySelectorAll('[data-pre]').forEach(b => b.onclick = () => {
-    hold(); bud.alloc = budNorm(BUDGET_PRESETS[b.dataset.pre].alloc); budSend(); budPaint(); audio.click();
+    hold(); bud.alloc = budNorm(BUDGET_PRESETS[b.dataset.pre].alloc); budSend(); budPaint(); audio.click(); pop(b, '✓ ' + BUDGET_PRESETS[b.dataset.pre].name, '#7bed9f');
   });
   bud.built = true;
 }
 // paint values; skipSliders=true leaves the inputs alone while the user drags one
 function budPaint(skipActive) {
   const p = st?.players?.[me]; if (!p || !bud.alloc) return;
-  const gross = p.gross ?? p.income ?? 0, toBudget = gross * bud.spend;
-  setText('bspv', Math.round(bud.spend * 100) + '%');
-  setText('bsflow', '$' + fmt(toBudget) + '/s'); setText('btflow', '$' + fmt(gross - toBudget) + '/s');
-  const sp = $('bspend'); if (sp && document.activeElement !== sp) sp.value = Math.round(bud.spend * 100);
+  // taxes scale with the rate: preview the new rate right away
+  const gross = (p.gross ?? p.income ?? 0) * (bud.tax / Math.max(0.01, p.tax ?? 0.3)), toBudget = gross * bud.spend, toBuild = gross * bud.build, reserve = Math.max(0, 1 - bud.spend - bud.build);
+  setText('btaxv', Math.round(bud.tax * 100) + '%'); setText('bresv', Math.round(reserve * 100) + '%');
+  { const d = taxStabDrift(bud.tax), el = $('btaxh'); if (el) { el.textContent = Math.abs(d) < 0.01 ? '· stability steady (break-even)' : `· stability ${d > 0 ? '+' : '−'}${Math.abs(d * 60).toFixed(0)}/min${d < -1 ? ' ⚠️ revolt risk' : ''}`; el.style.color = d > 0.01 ? '#9fd39a' : d < -1 ? '#ff5e57' : d < -0.01 ? '#ffb46b' : '#8ea0c8'; } }
+  setText('bgross', '$' + fmt(gross) + '/s'); setText('bpros', (p.prosper ?? 1).toFixed(2) + '×');
+  { const el = $('bprosw'); if (el) el.title = `Prosperity ${(p.prosper ?? 1).toFixed(2)}× = the real-world wealth of the land you hold (${(p.wealth ?? 1).toFixed(2)}×, 2001 GDP per person, world average = 1) × your own development (${(p.dev ?? 1).toFixed(2)}×). It multiplies your taxes, science, city growth and how well each recruit is equipped. It grows in stable, peaceful times (poorer lands catch up faster) and falls with war losses, famine and plague.`; }
+  { const r = p.prosperRate || 0, el = $('bprosr'); if (el) { el.textContent = `${r >= 0 ? '+' : ''}${r.toFixed(1)}%/yr`; el.style.color = r >= 0 ? '#9fd39a' : '#ff8a65'; } }
+  setText('bsflow', '$' + fmt(toBudget) + '/s'); setText('btflow', '$' + fmt(gross * reserve) + '/s');
+  setText('bflow', bud.build > 0 ? '$' + fmt(toBuild) + '/s' : 'off');
+  { const fb = $('bflowbar'); if (fb) { fb.children[0].style.width = (reserve * 100) + '%'; fb.children[1].style.width = (bud.spend * 100) + '%'; fb.children[2].style.width = (bud.build * 100) + '%'; } }
+  { const r = $('bres'); if (r) r.max = String(Math.round((1 - bud.build) * 100)); }
+  { const ab = $('bauto');
+    const html = p.perks?.crisis ? `<label class="tgl"><input type="checkbox" id="autoCrisis" ${p.autoCrisis ? 'checked' : ''}> 🚨 Crisis Management Agency</label>` : '';
+    if (ab && ab.dataset.sig !== html) { ab.dataset.sig = html; ab.innerHTML = html; const cc = $('autoCrisis'); if (cc) cc.onchange = () => { audio.click(); net.send({ type: 'auto', crisis: cc.checked }); }; } }
+  for (const [id, v] of [['bres', reserve], ['btax', bud.tax]]) { const el = $(id); if (el && document.activeElement !== el) el.value = Math.round(v * 100); }
   for (const k of BKEYS5) {
     const v = bud.alloc[k];
     setText('bpc-' + k, Math.round(v * 100) + '%'); setText('bms-' + k, '$' + fmt(toBudget * v) + '/s');
@@ -933,18 +1248,20 @@ function renderBudget(force) {
   if (force || !budBusy()) {
     if (p.budget) bud.alloc = budNorm(p.budget); else if (!bud.alloc) bud.alloc = budNorm(BUDGET_PRESETS.balanced.alloc);
     if (p.spend != null) bud.spend = p.spend;
+    if (p.tax != null) bud.tax = p.tax;
+    if (p.autoBuild != null) bud.build = p.autoBuild;
   }
   if (!bud.alloc) bud.alloc = budNorm(BUDGET_PRESETS.balanced.alloc);
   budPaint(true);
 }
 
-function toggleDrawer(id) { for (const o of ['decrees', 'build', 'budget']) if (o !== id) $(o).classList.add('hidden'); $(id).classList.toggle('hidden'); lastHud = 0; audio.init(); audio.swoosh(); }
-function openTech() { audio.init(); audio.swoosh(); renderTech(); $('tech').classList.remove('hidden'); }
-$('openTech').onclick = openTech;
+function toggleDrawer(id) { for (const o of ['cities', 'budget', 'projects', 'arsenal']) if (o !== id) $(o).classList.add('hidden'); $(id).classList.toggle('hidden'); lastHud = 0; audio.init(); audio.swoosh(); if (id === 'cities') renderCities(); if (id === 'projects') renderProjects(true); if (id === 'arsenal') renderArsenal(true); if (!$(id).classList.contains('hidden')) tutEvent({ cities: 'citiesopen', budget: 'budgetopen', projects: 'projopen' }[id] || ''); }
+$('openTech').onclick = openTech; $('tsci').onclick = openTech;
 $('techClose').onclick = () => $('tech').classList.add('hidden');
 $('tech').onclick = e => { if (e.target === $('tech')) $('tech').classList.add('hidden'); };
-$('openDecrees').onclick = () => toggleDrawer('decrees');
-$('openBuild').onclick = () => toggleDrawer('build');
+$('openCities').onclick = () => toggleDrawer('cities');
+$('openProjects').onclick = () => toggleDrawer('projects');
+$('openArsenal').onclick = () => toggleDrawer('arsenal');
 $('openBudget').onclick = () => { toggleDrawer('budget'); renderBudget(true); };
 $('homeBtn').onclick = () => { const p = st?.players[me]; if (p?.capital >= 0) { R.flyTo(p.capital, Math.max(R.cam.z, 7)); audio.swoosh(); } };
 $('muteBtn').onclick = () => { audio.init(); audio.setMuted(!audio.muted); $('muteBtn').textContent = audio.muted ? '🔇' : '🔊'; };
@@ -954,7 +1271,7 @@ $('treasury').onclick = openTech;
 
 // ---------------- end ----------------
 function onVictory(e) {
-  const won = e.winners.includes(me);
+  const won = (e.winners || []).includes(me);
   if (won) { audio.fanfare(); R.flash(0.5); } else audio.dirge();
   setTimeout(() => showEnd(won, e), 1600);
 }
@@ -963,11 +1280,11 @@ function showEnd(won, e) {
   const p = st.players[me];
   $('end').classList.remove('hidden');
   $('etitle').textContent = won ? 'VICTORY' : (e ? 'DEFEAT' : 'ELIMINATED'); $('etitle').className = 'etitle' + (won ? '' : ' lose');
-  $('esub').innerHTML = won ? `The world kneels before ${esc(p.name)}.` : e ? `${e.winners.map(id => esc(P(id).name)).join(' & ')} conquered the world.` : 'Your regime has fallen. History is written by the winners.';
+  $('esub').innerHTML = won ? `In the name of freedom, ${esc(p.name)} now leads the world.` : e?.regime ? 'The Sovereign Directorate has restored its rule over the world. The uprising is over.' : e ? `${e.winners.map(id => esc(P(id).name)).join(' & ')} took the world.` : 'Your movement has been crushed. History is written by the winners.';
   $('estats').innerHTML = [
-    ['Final rank', RANKS[p.level - 1]], ['Peak territory', `${(p.peak / landTotal * 100).toFixed(1)}%`], ['Peak treasury', '$' + fmt(p.peakGold)], ['Total earned', '$' + fmt(p.earned)],
+    ['Origin', ORIGINS[p.origin]?.name || DOCTRINES[p.doctrine]?.name || '-'], ['Peak territory', `${(p.peak / landTotal * 100).toFixed(1)}%`], ['Peak treasury', '$' + fmt(p.peakGold)], ['Total earned', '$' + fmt(p.earned)],
     ['Plundered', '$' + fmt(p.looted)], ['Towns captured', p.towns], ['Nations eliminated', p.kills], ['Best blitz', p.bestCombo],
-    ['Governors bribed', p.bribes], ['Nukes dropped', p.nukes], ['Enemy soldiers sunk', sol(p.sunk)],
+    ['Nukes dropped', p.nukes], ['Discoveries', (p.tech || []).length], ['Science earned', fmt(p.spEarned || 0)], ['Cities improved', p.improved || 0], ['Year', Math.floor(st.year || START_YEAR)],
   ].map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join('');
 }
 $('spectate').onclick = () => $('end').classList.add('hidden');
@@ -976,7 +1293,7 @@ $('again').onclick = () => location.reload();
 // ---------------- context menu ----------------
 function coupOdds(p, q) {
   const r = p.tiles / Math.max(1, q.tiles);
-  return Math.max(0.1, Math.min(0.85, 0.25 + r * 0.08 + (70 - q.stability) / 150 - (q.fx.martial > st.tick ? 0.25 : 0) + (has(p, 'deep') ? 0.2 : 0) + (q.infamy > 50 ? 0.1 : 0)));
+  return Math.max(0.1, Math.min(0.85, 0.25 + r * 0.08 + (70 - q.stability) / 150 - (q.fx.martial > st.tick ? 0.25 : 0) + (has(p, 'deep') ? 0.2 : 0)));
 }
 const ROUGH_T = new Set([2, 3, 4, 6]);
 function unitBadge(p) { return has(p, 'armor') ? '🚜 Armor' : has(p, 'rangers') ? '🏔️ Rangers' : has(p, 'air') ? '✈️ Air' : ''; }
@@ -986,15 +1303,6 @@ function matchupHint(p, tile, q) {
   if (has(p, 'rangers')) return rough ? '<span style="color:#7bed9f">Rangers +60% here</span>' : 'Rangers: no bonus on open ground';
   if (has(p, 'air')) return q && has(q, 'flak') ? '<span style="color:#ff8a8a">Air -20% (enemy Flak)</span>' : '<span style="color:#7bed9f">Air +35% here</span>';
   return '';
-}
-function townQuote(p, i) {
-  const b = st.buildings.get(i); if (!b || b.type !== 'city' || b.owner < 0 || b.owner === me) return null;
-  const q = P(b.owner); const baseInc = Math.max(q.income / 3.5, q.income - q.gold * (q.interest || 0));
-  let price = ((3000 + townIncome(b.lvl) * 60) * MONEY * Math.pow(p.gdp || 1, 0.8) + baseInc * 25) * (0.5 + q.stability / 100);
-  if (b.capital) price *= 3; if (p.doctrine === 'spymaster') price *= 0.7; if (has(p, 'spies')) price *= 0.7;
-  let secs = 14 + b.lvl * 1.5 + (b.capital ? 10 : 0); if (has(p, 'spies')) secs *= 0.7;
-  let risk = 0.012 + (q.stability / 100) * 0.02; if (has(q, 'counter')) risk *= 3; if (q.fx.martial > st.tick) risk *= 4; if (p.doctrine === 'spymaster') risk *= 0.6; if (has(p, 'deep')) risk *= 0.5;
-  return { price: Math.round(price), secs: Math.round(secs), caught: 1 - Math.pow(1 - Math.min(0.9, risk), secs), b, q };
 }
 function nearestTown(tile) {
   const x = tile % world.W, y = (tile / world.W) | 0; let best = -1, bd = 10;
@@ -1008,7 +1316,7 @@ function openCtx(sx, sy, tile) {
   const terr = TERRAIN_NAMES[world.terrain[tile]];
   const region = world.region[tile] ? world.regions[world.region[tile] - 1].name : 'Open sea';
   const town = nearestTown(tile); const tb = town >= 0 ? st.buildings.get(town) : null;
-  let head = `<b>${q ? esc(q.name) : (world.terrain[tile] ? 'Unclaimed land' : 'Ocean')}</b><small>${esc(region)} · ${terr}${tb ? ` · near ${esc(tb.name || 'town')} (level ${tb.lvl})` : ''}</small>`;
+  let head = `<b>${q ? esc(q.name) : (world.terrain[tile] ? (st.rad.has(tile) ? 'Irradiated wasteland' : 'The Sovereign Directorate') : 'Ocean')}</b><small>${esc(region)} · ${terr}${tb ? ` · near ${esc(tb.name || 'town')} (level ${tb.lvl})` : ''}</small>`;
   const mh = world.terrain[tile] && o !== me ? matchupHint(p, tile, q) : ''; if (mh) head += `<small>${mh}</small>`;
   if (depositAt(tile)) head += `<small style="color:#7df9e8">${depositLine(tile)}</small>`;
   { const wl = weatherLine(tile); if (wl) head += `<small>${wl}</small>`; const v = volcanoAt(tile); if (v) head += `<small style="color:#ff8a65">🌋 Mount ${esc(v[1])}${v[2] ? ' · ' + volcState(v[2]) : ''}. Bombing it can sink the land.</small>`; }
@@ -1017,32 +1325,23 @@ function openCtx(sx, sy, tile) {
     if (o !== me && !(q && q.allies.includes(me))) items.push([`⚔️ Attack with ${Math.round(ratio * 100)}%`, '', () => attack(tile)]);
     if (o !== me && !(q && q.allies.includes(me)) && DECREES.invade) { const ci = decreeCost(p, 'invade'), cdi = (p.cd.invade || 0) > st.tick; items.push([`🚢 Naval invasion with ${sol(p.troops * ratio)} soldiers`, ci ? '$' + fmt(ci) : '', () => invade(tile), p.gold < ci || cdi]); }
     if (o === me) {
-      for (const [k, B] of Object.entries(BUILDINGS)) {
-        if (B.coastal && !coastal(tile)) continue;
-        const c = buildCost(p, k), lock = buildLocked(p, k);
-        const hk = BKEYS.indexOf(k) + 1;
-        items.push([`${bicon(k)} Build ${B.name}${lock ? ' (' + lock + ')' : ''}${hk && hk <= 9 ? ` <kbd>${hk}</kbd>` : ''}`, '$' + fmt(c), () => net.send({ type: 'build', b: k, tile }), !!lock || p.gold < c]);
-      }
-      const c = decreeCost(p, 'scorched'); items.push([`🔥 Scorched earth here`, '$' + fmt(c), () => net.send({ type: 'decree', d: 'scorched', tile }), p.gold < c || (p.cd.scorched || 0) > st.tick, true]);
+      const ct = cityNear(tile, 6);
+      if (ct >= 0) { const cb = st.buildings.get(ct); items.push([`🏙️ Manage ${esc(cb.name || 'city')} (level ${cb.lvl})`, '', () => openCity(ct)]); }
+      else items.push(['🏙️ Your cities', '', () => { toggleDrawer('cities'); }]);
     }
     if (q && o !== me && q.alive) {
       if (!q.allies.includes(me)) {
-        if (tb && tb.owner === o) {
-          const tq = townQuote(p, town);
-          if (tq) items.push([`💵 Bribe the governor of ${esc(tb.name || 'this town')} · ${tq.secs}s · ${Math.round(tq.caught * 100)}% risk`, '$' + fmt(tq.price), () => net.send({ type: 'buyTown', tile: town }), p.gold < tq.price, true]);
-        }
         { const ai = allyInfo(o); items.push([`🤝 Propose alliance${ai ? ` (${pct(ai.odds)}%)` : ''}`, '', () => net.send({ type: 'ally', target: o }), false, false, ai ? reasonsHtml(ai.reasons) : '']); }
-        const cb = decreeCost(p, 'bribe'); items.push([`💵 Bribe their border generals`, '$' + fmt(cb), () => net.send({ type: 'decree', d: 'bribe', target: o }), p.gold < cb || (p.cd.bribe || 0) > st.tick, true]);
-        const cc = decreeCost(p, 'coup'); items.push([`🎭 Stage a coup (${Math.round(coupOdds(p, q) * 100)}% odds)`, '$' + fmt(cc), () => net.send({ type: 'decree', d: 'coup', target: o }), p.gold < cc || (p.cd.coup || 0) > st.tick, true]);
-      } else items.push([`🗡️ Betray this ally`, 'free', () => net.send({ type: 'decree', d: 'betray', target: o }), (p.cd.betray || 0) > st.tick, true]);
+      } else {
+        items.push([`🗡️ Betray this ally`, 'free', () => net.send({ type: 'decree', d: 'betray', target: o }), (p.cd.betray || 0) > st.tick, true]);
+      }
     }
     if (has(p, 'battleships') && q && o !== me && !q.allies.includes(me) && coastal(tile, 4)) { const cs = decreeCost(p, 'shell'); items.push([`💣 Shore bombardment`, '$' + fmt(cs), () => net.send({ type: 'decree', d: 'shell', tile }), p.gold < cs || (p.cd.shell || 0) > st.tick, true]); }
-    if (has(p, 'laser')) { const co = decreeCost(p, 'orbital'); items.push([`🔆 Orbital strike here`, '$' + fmt(co), () => net.send({ type: 'decree', d: 'orbital', tile }), p.gold < co || (p.cd.orbital || 0) > st.tick, true]); }
-    if (has(p, 'nuke')) { const cn = decreeCost(p, 'nuke'); items.push([`☢️ Nuclear strike here`, '$' + fmt(cn), () => net.send({ type: 'decree', d: 'nuke', tile }), p.gold < cn || (p.cd.nuke || 0) > st.tick, true]); }
+    if (has(p, 'laser') && p.proj?.orbitalprog) { const co = decreeCost(p, 'orbital'); items.push([`🔆 Orbital strike here`, '$' + fmt(co), () => net.send({ type: 'decree', d: 'orbital', tile }), p.gold < co || (p.cd.orbital || 0) > st.tick, true]); }
+    if (p.missiles > 0 && DECREES.missile) items.push([`🚀 Missile strike here (${p.missiles} left)`, 'arsenal', () => net.send({ type: 'decree', d: 'missile', tile }), (p.cd.missile || 0) > st.tick, true]);
+    if (p.bombs > 0 && o !== me && !(q && q.allies.includes(me))) items.push([`☢️ Nuclear arsenal (${p.bombs} ready)…`, 'N', () => { arsSel = new Set([o]); toggleDrawer('arsenal'); }, false, true]);
     if (DECREES.airstrike && o !== me && !(q && q.allies.includes(me))) ctxDecree(items, p, 'airstrike', tile, '✈️ Airstrike here');
-    if (DECREES.gravlance && decreeOwned(p, 'gravlance')) ctxDecree(items, p, 'gravlance', tile);
   }
-  if (st.phase === 'play' && p.alive && !world.terrain[tile] && DECREES.genesis && decreeOwned(p, 'genesis') && nearMine(tile, 6)) ctxDecree(items, p, 'genesis', tile);
   const el = $('ctx');
   el.innerHTML = `<div class="ctxh">${head}</div>` + items.map(([t, c, , dis, evil], k) => `<div class="ci ${dis ? 'dis' : ''} ${evil ? 'evil' : ''}" data-k="${k}"><span>${t}</span><span class="c">${c}</span></div>`).join('');
   el.querySelectorAll('.ci').forEach(it => { const tipHtml = items[+it.dataset.k][5]; if (!tipHtml) return;
@@ -1057,11 +1356,26 @@ function nearMine(tile, r) {
   for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= world.W || yy >= world.H) continue; if (st.owner[yy * world.W + xx] === me) return true; }
   return false;
 }
-function decreeOwned(p, k) { const D = DECREES[k]; return !!D && (!D.tech || has(p, D.tech)); }
-function ctxDecree(items, p, k, tile, label) {
+function decreeOwned(p, k) { const D = DECREES[k]; return !!D && (!D.tech || has(p, D.tech)) && (!D.proj || !!p.proj?.[D.proj]); }
+function ctxDecree(items, p, k, tile, label, target) {
   const D = DECREES[k]; if (!D || !decreeOwned(p, k)) return;
-  const c = decreeCost(p, k);
-  items.push([label || `${D.icon} ${D.name} here`, '$' + fmt(c), () => net.send({ type: 'decree', d: k, tile }), p.gold < c || (p.cd[k] || 0) > st.tick, k !== 'genesis']);
+  const evil = ['airstrike', 'nuke', 'orbital', 'gravlance', 'shell', 'braindrain', 'barrage'].includes(k);
+  items.push([label || `${D.icon} ${D.name} here`, priceTag(p, k), () => net.send({ type: 'decree', d: k, tile, target }), decreeDisabled(p, k), evil]);
+}
+function decreeWhy(p, k) {
+  const D = DECREES[k]; if (!D) return '';
+  const lines = [];
+  if (st.phase !== 'play') lines.push('Wait until the war begins.');
+  if (decreeLocked(p, k)) lines.push(`Adopt the discovery ${TECHS[D.tech].icon} ${TECHS[D.tech].name} (${FIELDS[TECHS[D.tech].field].short}, era ${TECHS[D.tech].era}) to unlock this.`);
+  const cost = decreeCost(p, k), spc = decreeSp(p, k);
+  if (p.gold < cost) lines.push(`Need $${fmt(cost - p.gold)} more.`);
+  if ((p.sp || 0) < spc) lines.push(`Need ${fmt(spc - (p.sp || 0))} more science points.`);
+  const cd = Math.ceil(((p.cd?.[k] || 0) - st.tick) / 10); if (cd > 0) lines.push(`Ready in ${cd}s.`);
+  if (D.target === 'ally' && !p.allies?.length) lines.push('You need an ally.');
+  if (k === 'invade') lines.push('Needs a coastline you own and a sea route to the target shore.');
+  if (k === 'shell') lines.push('Target an enemy coast within 25 tiles of one of your Naval Bases.');
+  const how = D.target === 'none' ? 'Click to issue.' : D.target === 'tile' ? 'Click, then click the target on the map.' : D.target === 'ally' ? 'Click, then click the ally.' : 'Click, then click the target nation.';
+  return (lines.length ? '' : how + '<br>') + lines.join('<br>');
 }
 function closeCtx() { $('ctx').classList.add('hidden'); }
 document.querySelectorAll('.dbtn, .btn').forEach(b => b.addEventListener('pointerenter', () => audio.ctx && audio.hover()));
@@ -1083,7 +1397,7 @@ function bordersNation(o) {
 }
 function openFront(target, tile, pct = ratio) {
   net.send({ type: 'front', target, pct, tile });
-  R.ring(tile, '#ffd36a', 7); audio.attack(pct, false); audio.reinforce?.();
+  R.ring(tile, '#ffd36a', 7); pop(ptrAt, `⚔️ ${sol(Math.floor((P(me).troops || 0) * pct))} to the front`, '#ffd36a'); tutEvent('attack'); audio.attack(pct, false); audio.reinforce?.();
   R.shake = Math.max(R.shake, 2 + pct * 5);
 }
 function attack(tile) {
@@ -1094,7 +1408,7 @@ function attack(tile) {
     return;
   }
   net.send({ type: 'attack', tile, pct: ratio });
-  R.ring(tile, '#ffffff', 6);
+  R.ring(tile, '#ffffff', 6); pop(ptrAt, `⚔️ ${sol(Math.floor((P(me).troops || 0) * ratio))} advance`, '#ffffff'); tutEvent('attack');
   audio.attack(ratio, false);
   R.shake = Math.max(R.shake, 2 + ratio * 6);
 }
@@ -1106,20 +1420,31 @@ function clickTile(tile, sx, sy, shift = false) {
   if (st.phase !== 'play' || !st.players[me].alive) return;
   if (armed) {
     const a = armed;
-    if (a.kind === 'build') {
-      const why = buildProblem(st.players[me], a.id, tile);
-      if (why) { toast(`${BUILDINGS[a.id].name}: ${why}.`); audio.click(); return; }
-      net.send({ type: 'build', b: a.id, tile });
-      if (!shift) disarm(); else updateBuildUi();
-      return;
-    }
     armed = null; R.aimRadius = 0;
+    if (a.kind === 'project') { net.send({ type: 'project', k: a.id, tile }); return; }
     { const D = DECREES[a.id]; if (a.id === 'invade') invade(tile); else if (D.target === 'tile') net.send({ type: 'decree', d: a.id, tile }); else net.send({ type: 'decree', d: a.id, target: st.owner[tile] }); }
     return;
   }
   if (!world.terrain[tile]) return;
-  if (st.owner[tile] === me) { openCtx(sx, sy, tile); return; }
+  if (st.owner[tile] === me) { const ct = cityNear(tile, 3); if (ct >= 0) openCity(ct); else openCtx(sx, sy, tile); return; }
   attack(tile);
+}
+
+// drag-to-push: a drag that starts on my own land near a border draws a campaign arrow instead of panning
+function pushStart(tile, e) {
+  if (e.button !== 0 || e.pointerType === 'touch' || armed || !st || st.phase !== 'play' || !st.players[me]?.alive || tile < 0 || st.owner[tile] !== me) return -1;
+  const W = world.W, H = world.H, x0 = tile % W, y0 = (tile / W) | 0;
+  for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+    const y = y0 + dy; if (y < 0 || y >= H) continue;
+    const j = y * W + (((x0 + dx) % W) + W) % W;
+    if (world.terrain[j] && st.owner[j] !== me) return tile;
+  }
+  return -1;
+}
+function sendPush(from, to) {
+  if (to < 0 || !world.terrain[to] || st.owner[to] === me) return;
+  audio.init(); net.send({ type: 'push', from, to, pct: ratio });
+  R.ring(to, '#ffd84a', 7); pop(ptrAt, `➤ ${sol(Math.floor((P(me).troops || 0) * ratio))} push`, '#ffd84a'); tutEvent('push'); audio.attack(ratio, false); R.shake = Math.max(R.shake, 2 + ratio * 5);
 }
 
 // ---------------- input ----------------
@@ -1129,27 +1454,29 @@ cv.addEventListener('contextmenu', e => e.preventDefault());
 cv.addEventListener('pointerdown', e => {
   closeCtx(); cv.setPointerCapture(e.pointerId);
   if (e.button === 2) { if (armed) { disarm(); return; } openCtx(e.clientX, e.clientY, R.screenToTile(e.clientX, e.clientY)); return; }
-  drag = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false, id: e.pointerId };
+  drag = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false, id: e.pointerId, push: pushStart(R.screenToTile(e.clientX, e.clientY), e) };
   if (e.pointerType === 'touch') longPress = setTimeout(() => { if (drag && !drag.moved) { openCtx(e.clientX, e.clientY, R.screenToTile(e.clientX, e.clientY)); drag = null; } }, 500);
 });
 cv.addEventListener('pointermove', e => {
   R.hover = R.screenToTile(e.clientX, e.clientY);
   shiftHeld = e.shiftKey;
   lastPtr = { x: e.clientX, y: e.clientY, tile: R.hover };
-  if (armed?.kind === 'build') moveGhost(e.clientX, e.clientY, R.hover);
   showTip(e.clientX, e.clientY, R.hover);
   if (!drag || drag.id !== e.pointerId || pinch) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   if (Math.abs(e.clientX - drag.sx) + Math.abs(e.clientY - drag.sy) > 6) { drag.moved = true; clearTimeout(longPress); }
-  if (drag.moved) R.pan(dx, dy, e.clientX, e.clientY);
+  if (drag.moved && drag.push >= 0) { const [wx, wy] = R.pick(e.clientX, e.clientY), [ax, ay] = R.wxy(drag.push), t = R.hover; R.pushPreview = { ax, ay, bx: wx, by: wy, ok: t >= 0 && world.terrain[t] && st.owner[t] !== me && !st.players[me].allies?.includes(st.owner[t]) }; }
+  else if (drag.moved) R.pan(dx, dy, e.clientX, e.clientY);
   drag.x = e.clientX; drag.y = e.clientY;
 });
 cv.addEventListener('pointerup', e => {
   clearTimeout(longPress);
   if (drag && !drag.moved && e.button === 0 && !pinch) clickTile(R.screenToTile(e.clientX, e.clientY), e.clientX, e.clientY, e.shiftKey);
+  else if (drag?.moved && drag.push >= 0 && R.pushPreview) { if (R.pushPreview.ok) sendPush(drag.push, R.screenToTile(e.clientX, e.clientY)); }
+  R.pushPreview = null;
   drag = null;
 });
-cv.addEventListener('pointerleave', () => { R.hover = -1; $('tip').classList.add('hidden'); ghost.style.display = 'none'; lastPtr = null; });
+cv.addEventListener('pointerleave', () => { R.hover = -1; $('tip').classList.add('hidden'); lastPtr = null; });
 cv.addEventListener('wheel', e => { e.preventDefault(); R.zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0018)); }, { passive: false });
 cv.addEventListener('touchstart', e => { if (e.touches.length === 2) { clearTimeout(longPress); drag = null; pinch = dist2(e.touches); } }, { passive: true });
 cv.addEventListener('touchmove', e => { if (pinch && e.touches.length === 2) { const d = dist2(e.touches); const cx = (e.touches[0].clientX + e.touches[1].clientX) / 2, cy = (e.touches[0].clientY + e.touches[1].clientY) / 2; R.zoomAt(cx, cy, d / pinch); pinch = d; } }, { passive: true });
@@ -1161,7 +1488,7 @@ function showTip(x, y, tile) {
   if (!st || tile < 0 || !world.terrain[tile] || drag?.moved) { tip.classList.add('hidden'); return; }
   const o = st.owner[tile]; const q = o >= 0 ? st.players[o] : null;
   const region = world.regions[world.region[tile] - 1]?.name || '';
-  tip.innerHTML = q ? `<b style="color:rgb(${q.color})">${esc(q.name)}</b><br>Army ${sol(q.troops)} · $${fmt(q.gold)} · ${esc(region)}` : `<b>${st.rad.has(tile) ? 'Irradiated wasteland' : 'Unclaimed'}</b> · ${esc(region)} · ${TERRAIN_NAMES[world.terrain[tile]]}`;
+  tip.innerHTML = q ? `<b style="color:rgb(${q.color})">${esc(q.name)}</b><br>Army ${sol(q.troops)} · $${fmt(q.gold)} · ${esc(region)}` : `<b>${st.rad.has(tile) ? 'Irradiated wasteland' : '🏴 Sovereign Directorate'}</b> · ${esc(region)} · ${TERRAIN_NAMES[world.terrain[tile]]}${st.regime ? `<br><span style="color:#b9a6ff">Garrison strength: ${regimeWord(st.regime.str)}</span>` : ''}`;
   const dl = depositLine(tile); if (dl) tip.innerHTML += `<br><span style="color:#7df9e8">${dl}</span>`;
   const wl = weatherLine(tile); if (wl) tip.innerHTML += `<br><span style="color:#b8c7e8">${wl}</span>`;
   const v = volcanoAt(tile); if (v) tip.innerHTML += `<br><span style="color:#ff8a65">🌋 Mount ${esc(v[1])}</span>`;
@@ -1169,29 +1496,29 @@ function showTip(x, y, tile) {
 }
 
 const panKeys = new Set();
-addEventListener('keyup', e => panKeys.delete(e.key));
+// WASD and the arrow keys pan the camera; Q and E zoom
+const PAN_CODES = { KeyW: 'ArrowUp', KeyA: 'ArrowLeft', KeyS: 'ArrowDown', KeyD: 'ArrowRight', KeyQ: 'ZoomOut', KeyE: 'ZoomIn' };
+addEventListener('keyup', e => { panKeys.delete(e.key); if (PAN_CODES[e.code]) panKeys.delete(PAN_CODES[e.code]); });
 addEventListener('blur', () => panKeys.clear());
 addEventListener('keydown', e => {
-  if (mode !== 'game' || e.target.tagName === 'INPUT') return;
+  if (mode !== 'game' || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
   if (/^Arrow(Left|Right|Up|Down)$/.test(e.key)) { panKeys.add(e.key); e.preventDefault(); return; }
-  if (e.key === 'Shift') { shiftHeld = true; if (armed?.kind === 'build') updateBuildUi(); return; }
+  if (PAN_CODES[e.code] && !e.ctrlKey && !e.metaKey && !e.altKey) { panKeys.add(PAN_CODES[e.code]); e.preventDefault(); return; }
+  if (e.key === 'Shift') { shiftHeld = true; return; }
   const dig = /^Digit([1-9])$/.exec(e.code) || /^Numpad([1-9])$/.exec(e.code);
   const n = dig ? +dig[1] : 0;
-  if (n && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && n <= BKEYS.length) {
-    // number keys arm a building; same key again cancels
-    const k = BKEYS[n - 1];
-    if (armed?.kind === 'build' && armed.id === k) disarm(); else armBuild(k);
-  }
+  if (n && drawField && n <= (st.players[me].offer?.length || 0)) pickDraw(st.players[me].offer[n - 1]);
   else if (n) { $('ratio').value = n * 10 + (n === 9 ? 10 : 0); $('ratio').oninput(); }
   else if (e.key === '[' || e.key === ']') { $('ratio').value = Math.max(1, Math.min(100, +$('ratio').value + (e.key === ']' ? 10 : -10))); $('ratio').oninput(); }
   else if (e.key === ' ') { e.preventDefault(); $('homeBtn').onclick(); }
   else if (e.key === 't' || e.key === 'T') $('tech').classList.contains('hidden') ? openTech() : $('tech').classList.add('hidden');
-  else if (e.key === 'd' || e.key === 'D') toggleDrawer('decrees');
-  else if (e.key === 'b' || e.key === 'B') toggleDrawer('build');
+  else if (e.key === 'c' || e.key === 'C' || e.key === 'b' || e.key === 'B') toggleDrawer('cities');
   else if (e.key === 'g' || e.key === 'G') { toggleDrawer('budget'); renderBudget(true); }
+  else if (e.key === 'p' || e.key === 'P') toggleDrawer('projects');
+  else if ((e.key === 'n' || e.key === 'N') && !$('openArsenal').classList.contains('hidden')) toggleDrawer('arsenal');
   else if (e.key === 'f' || e.key === 'F') { frontsCollapsed = !frontsCollapsed; fp.classList.toggle('collapsed', frontsCollapsed); }
   else if (e.key === 'm' || e.key === 'M') { audio.setMusic(!audio.musicOn); toast(audio.musicOn ? 'Music on' : 'Music off'); }
-  else if (e.key === 'Escape') { disarm(); closeCtx(); for (const id of ['tech', 'decrees', 'build', 'budget', 'how']) $(id).classList.add('hidden'); }
+  else if (e.key === 'Escape') { disarm(); closeCtx(); for (const id of ['tech', 'cities', 'budget', 'projects', 'arsenal', 'citypanel', 'draw', 'story']) document.getElementById(id)?.classList.add('hidden'); drawField = null; }
 });
 
 // ---------------- fronts panel ----------------
@@ -1252,6 +1579,24 @@ function battleAudio() {
 }
 
 
+// the soundtrack follows the world: rebel anthems early on, the Directorate's themes once it awakens, ash after the bombs
+let lastMood = 0, lastTitle = '';
+function musicDirector(t) {
+  if (t - lastMood < 1500 || !audio.ctx || cine) return; lastMood = t;
+  let set = 'menu';
+  if (mode === 'game' && st) {
+    const RG = st.regime, p = st.players[me];
+    if ((st.winter || 0) > 0.4) set = 'ashfall';
+    else if (ended && p && !p.alive) set = 'ashfall';
+    else if (RG && RG.phase >= 3 && !RG.broken && !RG.collapsed) set = 'empire';
+    else set = 'rebel';
+  }
+  audio.mood(set);
+  const ti = audio.musicTitle();
+  if (mode === 'game' && ti && ti !== lastTitle && audio.musicOn && !audio.muted) toast('♪ ' + ti);
+  lastTitle = ti;
+}
+
 // ---------------- weather & aftermath HUD ----------------
 const SEASONS = WX.SEASONS || ['Spring', 'Summer', 'Autumn', 'Winter'];
 function weatherAt(tile) {
@@ -1291,7 +1636,7 @@ function updateWeatherHud() {
   const t = camTile(), W0 = wxInfo(weatherAt(t));
   const region = world.region[t] ? world.regions[world.region[t] - 1]?.name : 'Open sea';
   const season = SEASONS[st.weather.season % SEASONS.length] ?? '';
-  const html = `<div style="font-weight:700">${W0.icon} ${esc(W0.name)} <span style="color:#8ea0c8;font-weight:400">· ${esc(season)}</span></div><div style="color:#8ea0c8">${esc(region || '')}</div>${W0.fx || W0.desc ? `<div style="color:#b8c7e8">${W0.fx || W0.desc}</div>` : ''}`;
+  const html = `<div style="font-weight:700">${W0.icon} ${esc(W0.name)}</div><div style="color:#8ea0c8">${esc(region || '')}</div>${W0.fx || W0.desc ? `<div style="color:#b8c7e8">${W0.fx || W0.desc}</div>` : ''}`;
   if (html !== lastWxHtml) { lastWxHtml = html; wxEl.innerHTML = html; }
   if (now - lastAmb > 1000) {
     lastAmb = now;
@@ -1306,9 +1651,24 @@ let lastT = performance.now();
 function loop(t) {
   const dt = Math.min(0.1, (t - lastT) / 1000); lastT = t;
   if (mode === 'menu' || mode === 'lobby') { R.cam.x = world.W / 2 + Math.sin(t / 9000) * world.W * 0.18; R.cam.y = world.H * 0.48; }
+  if (mode === 'game' && (panKeys.has('ZoomIn') || panKeys.has('ZoomOut'))) R.zoomAt(innerWidth / 2, innerHeight / 2, Math.exp((panKeys.has('ZoomIn') ? 1.6 : -1.6) * dt));
   if (mode === 'game' && panKeys.size) { const v = 900 * dt; R.pan((panKeys.has('ArrowLeft') ? v : 0) - (panKeys.has('ArrowRight') ? v : 0), (panKeys.has('ArrowUp') ? v : 0) - (panKeys.has('ArrowDown') ? v : 0)); }
-  R.frame(dt, t / 1000);
-  if (mode === 'game') { updateHud(dt); updateFronts(); battleAudio(); }
+  if (!cine) R.frame(dt, t / 1000); // the map stays still under the cinematic, so the film gets the whole frame budget
+  if (mode === 'game') {
+    updateHud(dt); updateFronts(); battleAudio(); truceHud();
+    if (t - tutPoll > 500 && st) {
+      tutPoll = t; const p = st.players[me];
+      if (p) {
+        milestones(p);
+        if (p.tiles >= 400) tutEvent('tiles400');
+        if (advisor?.step()?.id === 'autobuild' && (p.autoBuild || 0) > 0) tutEvent('autobuild');
+        if (p.gold > lastGoldShown * 1.25 && lastGoldShown > 0) flashNum($('tval'), true);
+        lastGoldShown = p.gold;
+        nuclearHints(p);
+      }
+    }
+  }
+  musicDirector(t);
   updateWeatherHud();
   requestAnimationFrame(loop);
 }
@@ -1327,3 +1687,19 @@ window.__fc = { R, get st() { return st; }, get net() { return net; } };
     lbl();
   }
 }
+// read-only handle for automated tests and the browser console
+window.__itnof = { get st() { return st; }, get me() { return me; }, send: c => net?.send(c), simEval: src => net?.eval?.(src), openCity, openDraw, R, audio };
+
+// ---------------- FIELD MANUAL MODAL FIX (scrollable + Esc/backdrop close) ----------------
+// Close any open modal on Escape
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    document.querySelectorAll('.modal').forEach(m => m.classList.add('hidden'));
+  }
+});
+// Close modal when clicking the backdrop (outside the card)
+document.querySelectorAll('.modal').forEach(m => {
+  m.addEventListener('click', e => {
+    if (e.target === m) m.classList.add('hidden');
+  });
+});

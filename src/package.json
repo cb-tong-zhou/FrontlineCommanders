@@ -1,7 +1,7 @@
 {
-  "name": "frontline-commanders",
+  "name": "in-the-name-of-freedom",
   "version": "0.1.0",
-  "description": "Multiplayer world-conquest strategy game with a casino heart.",
+  "description": "In the name of Freedom: a real-world-map strategy game where rebel movements rise against the Sovereign Directorate.",
   "type": "module",
   "main": "server/server.js",
   "scripts": {

@@ -3,50 +3,72 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>Frontline Commanders</title>
+<title>In the name of Freedom</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@400;600;700&family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⭐</text></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>✊</text></svg>">
 </head>
 <body>
 <canvas id="map"></canvas>
+
+<!-- ===== BOOT: a terminal of the Directorate's network, then the opening cinematic ===== -->
+<div id="gate" class="gate">
+  <div class="gate-term">
+    <div>DIRECTORATE CENTRAL NETWORK · NODE 0417</div>
+    <div>SURVEILLANCE GRID .......... <b>ONLINE</b></div>
+    <div>SAFEGUARD PROTOCOLS ........ <b>ONLINE</b></div>
+    <div>SYSTEM CLOCK ............... 31.12.1999 23:59:41</div>
+    <div class="gate-go">&gt; CLICK OR PRESS ANY KEY TO CONNECT<span class="gate-cur">▌</span></div>
+    <div class="gate-hint">best with sound on</div>
+  </div>
+</div>
+<div id="cine" class="cine hidden">
+  <div class="cine-stage">
+    <canvas class="cine-cv"></canvas>
+    <div class="cine-scan"></div>
+    <div class="cine-fade"></div>
+    <div class="cine-title"><span>IN THE NAME OF</span><b>FREEDOM</b></div>
+  </div>
+  <div class="cine-cap"><div class="cine-kicker"></div><div class="cine-text"></div></div>
+  <button class="cine-skip">SKIP ▸▸</button>
+</div>
 
 <!-- ===== MENU ===== -->
 <div id="menu" class="screen">
   <div class="menu-bg"></div>
   <div class="menu-card">
-    <div class="logo"><span class="l1">FRONTLINE</span><span class="l2">COMMANDERS</span></div>
-    <div class="tag">Paint the world in your colors. Loot their treasuries. Trust no one.</div>
-    <label class="lbl">Your title</label>
-    <input id="name" maxlength="24" placeholder="Generalissimo Nobody">
-    <label class="lbl">Doctrine</label>
+    <div class="logo"><span class="l0">IN THE NAME OF</span><span class="l1">FREEDOM</span></div>
+    <div class="tag">1 January 2000. The Directorate's machines are blind.<br>Tonight, the world rises. <a href="#" id="storyLink">Read the story</a></div>
+    <label class="lbl">How should the world address you?</label>
+    <input id="name" maxlength="24" placeholder="Commander Nobody">
+    <label class="lbl">How did your rebellion seize power?</label>
     <div id="doctrines" class="doctrines"></div>
     <div class="row">
-      <label class="lbl inline">AI nations <b id="botsv">40</b></label>
+      <label class="lbl inline">Rival rebel movements <b id="botsv">40</b></label>
       <input id="bots" type="range" min="2" max="80" value="40">
     </div>
     <div class="btns">
-      <button id="solo" class="btn gold">▶ Play solo vs AI</button>
+      <button id="solo" class="btn gold">▶ Start the uprising</button>
       <button id="host" class="btn">Host room for friends</button>
       <div class="join"><input id="code" maxlength="5" placeholder="CODE"><button id="joinb" class="btn">Join</button></div>
     </div>
     <div id="menuerr" class="err"></div>
-    <div class="foot"><a href="#" id="howto">How to play</a> · <a href="CREDITS.md" target="_blank" id="credits">Credits</a></div>
+    <div class="foot"><a href="#" id="howto">Field manual</a> · <a href="CREDITS.md" target="_blank" id="credits">Credits</a></div>
   </div>
 </div>
 
 <!-- ===== LOBBY ===== -->
 <div id="lobby" class="screen hidden">
   <div class="menu-card">
-    <div class="logo small"><span class="l1">WAR ROOM</span></div>
+    <div class="logo small"><span class="l1">WAR COUNCIL</span></div>
     <div class="codebox">Room code <b id="lcode">-----</b> <button id="copylink" class="btn tiny">Copy invite link</button></div>
     <div id="lplayers" class="lplayers"></div>
     <div id="lhost" class="row">
-      <label class="lbl inline">AI nations <b id="lbotsv">30</b></label>
+      <label class="lbl inline">AI rebel movements <b id="lbotsv">30</b></label>
       <input id="lbots" type="range" min="0" max="72" value="30">
     </div>
-    <button id="lstart" class="btn gold">Start the war</button>
+    <button id="lstart" class="btn gold">Begin the uprising</button>
     <div id="lwait" class="tag hidden">Waiting for the host to start…</div>
   </div>
 </div>
@@ -54,19 +76,18 @@
 <!-- ===== HUD ===== -->
 <div id="hud" class="hidden">
   <div id="leader" class="panel">
-    <div class="lrow"><div id="lflag" class="flag"></div><div><div id="lname" class="lname">-</div><div id="lrank" class="lrank">Private</div></div></div>
-    <div class="xpbar"><div id="xpfill"></div><span id="xptext"></span></div>
+    <div class="lrow"><div id="lflag" class="flag"></div><div><div id="lname" class="lname">-</div><div id="lrank" class="lrank"></div></div></div>
     <div class="stats">
       <div class="stat"><span class="k">Army</span><span id="troops" class="v">0</span><div class="mini"><div id="troopfill"></div></div><span id="pop" class="sub"></span></div>
       <div class="stat"><span class="k">Territory</span><span id="land" class="v">0</span><span id="share" class="sub"></span></div>
-      <div class="stat"><span class="k">Towns · Banks · Ports</span><span id="towns" class="v">0</span></div>
+      <div class="stat"><span class="k">Cities · Improvements</span><span id="towns" class="v">0</span></div>
     </div>
-    <div class="meter"><span class="k" title="Low stability means cheaper bribes against you, lower income and revolts">Stability</span><div class="bar"><div id="stab"></div></div></div>
-    <div class="meter"><span class="k" title="Rises with dirty deeds. Drags stability down and makes you a target.">Infamy</span><div class="bar"><div id="infamy"></div></div></div>
+    <div class="meter" id="stabm"><span class="k" title="Stability touches everything: above 50 it boosts income, recruits, science and morale; below 50 it drags them all down, and under 20 soldiers desert and revolts break out. Taxes above 30% drain it, below 30% restore it.">Stability <b id="stabv">70</b></span><div class="bar"><div id="stab"></div></div><span id="stabfx" class="sub"></span></div>
     <div id="effects" class="effects"></div>
   </div>
 
-  <div id="treasury" class="treasury"><div class="tl">NATIONAL TREASURY</div><div id="tval" class="tv">$0</div><div id="tinc" class="ti"></div><div id="tyear" class="ty" title="Calendar year. The world starts in 2020 and population grows like the real one from there."></div></div>
+  <div id="treasury" class="treasury"><div class="tl">AVAILABLE FUNDS</div><div id="tval" class="tv">$0</div><div id="tinc" class="ti"></div><div id="tsci" class="tsci" title="Science points: earned every second by your people, cities and universities. Spend them in Science (T) to draw discoveries."></div><div id="tyear" class="ty" title="Ten days pass every second. The uprising begins in January 2000."></div></div>
+  <div id="regime" class="regime" title="The Sovereign Directorate: the regime you are fighting. It grows stronger and smarter every year and plans counterattacks."></div>
   <div id="phase" class="phase"></div>
   <div id="doom" class="doom hidden"></div>
   <div id="crises" class="crises"></div>
@@ -80,34 +101,52 @@
       <div class="rl">Send <b id="ratiov">30%</b> <span id="ratiot"></span></div>
       <input id="ratio" type="range" min="5" max="100" value="30">
     </div>
-    <button id="openTech" class="dbtn hot" title="Research (T)">🔬<span>Research</span></button>
-    <button id="openDecrees" class="dbtn" title="Decrees (D)">📜<span>Decrees</span></button>
-    <button id="openBuild" class="dbtn" title="Build (B)">🏗️<span>Build</span></button>
+    <button id="openTech" class="dbtn hot" title="Science (T)">🔬<span>Science</span></button>
+    <button id="openCities" class="dbtn" title="Cities (C)">🏙️<span>Cities</span></button>
     <button id="openBudget" class="dbtn" title="National budget (G)">💼<span>Budget</span></button>
-    <button id="homeBtn" class="dbtn" title="Fly to capital (Space)">⭐<span>Capital</span></button>
+    <button id="openProjects" class="dbtn" title="Grand projects (P)">🏛️<span>Projects</span></button>
+    <button id="openArsenal" class="dbtn hidden" title="Nuclear Command (N)">☢️<span>Nuclear</span></button>
+    <button id="homeBtn" class="dbtn hidden" title="Fly to capital (Space)">⭐<span>Capital</span></button>
+    <div id="speedc" class="speedc" title="Game speed (solo only). Pause any time.">⏱️<button data-s="0" title="Pause">⏸</button><button data-s="1" class="on">1×</button><button data-s="2">2×</button><button data-s="3">3×</button></div>
     <button id="gfxBtn" class="dbtn small" title="Graphics quality (Auto adapts to your PC, High always max detail)">🎨</button>
     <button id="muteBtn" class="dbtn small" title="Sound">🔊</button>
   </div>
 
-  <div id="decrees" class="drawer hidden"><div class="ptitle">Leader's Decrees <span class="hint">Targeted decrees: pick, then click the map. Or right-click a nation.</span></div><div id="dlist"></div></div>
-  <div id="build" class="drawer hidden"><div class="ptitle">Construction <span class="hint">Pick or press 1-5, then click your land. Shift places several.</span></div><div id="bblist"></div></div>
-  <div id="budget" class="drawer budget hidden"><div class="ptitle">National Budget <span class="hint">Split your income like a real government. Changes take a while to pay off. (G)</span></div><div id="bglist"></div></div>
-  <div id="buildbar" class="hidden"><span class="bi"></span><span class="bn"></span><span class="bp"></span><span class="bh">Click your land · Shift: place several · Esc: cancel</span></div>
+  <div id="cities" class="drawer hidden"><div class="ptitle">Your Cities <span class="hint">Click a city to manage it. Improve it, pick a focus, rename it. (C)</span></div><div id="cautobox"></div><div id="clist"></div></div>
+  <div id="budget" class="drawer budget hidden"><div class="ptitle">National Budget <span class="hint">Taxes in, ministries and construction out. Changes take a while to pay off. (G)</span></div><div id="bglist"></div></div>
+  <div id="projects" class="drawer hidden"><div class="ptitle">Grand Projects <span class="hint">Big investments, each at most once a year. (P)</span></div><div id="plist"></div></div>
+  <div id="arsenal" class="drawer hidden"><div class="ptitle">☢️ Nuclear Command <span class="hint">Fire one warhead or a salvo. (N)</span></div><div id="alist"></div></div>
+  <div id="citypanel" class="citypanel panel hidden"></div>
 </div>
 
+<div id="retal" class="retal hidden"></div>
 <div id="ctx" class="ctxmenu hidden"></div>
 <div id="tip" class="tip hidden"></div>
 <div id="banner" class="banner"></div>
+<div id="awaken" class="awaken hidden"></div>
 <div id="flash" class="flash"></div>
 <div id="toasts" class="toasts"></div>
 
-<!-- ===== TECH TREE ===== -->
+<!-- ===== SCIENCE ===== -->
 <div id="tech" class="modal hidden">
-  <div class="techm">
+  <div class="techm sci">
     <div class="sx" id="techClose">✕</div>
-    <div class="ttitle">RESEARCH</div>
-    <div class="tsub">Each branch unlocks top to bottom. Pick the path that fits your war.</div>
-    <div id="tcols" class="tcols"></div>
+    <div class="ttitle">SCIENCE</div>
+    <div id="tsub" class="tsub"></div>
+    <div id="tcols" class="scols"></div>
+  </div>
+</div>
+<div id="draw" class="modal drawmodal hidden"></div>
+
+<!-- ===== STORY ===== -->
+<div id="story" class="modal hidden">
+  <div class="endm story">
+    <div class="etitle small">THE STORY SO FAR</div>
+    <p>After the last great war, every government on Earth surrendered its power to a single council that promised order: <b>the Sovereign Directorate</b>. Order came. Freedom went. Elections ended, borders closed, and the Directorate's governors ruled every city from Lagos to Lisbon.</p>
+    <p>By the year <b>2000</b> the Directorate is rotten. Its garrisons are underpaid, its governors are corrupt, and its grip is weaker than anyone dares to believe. In cities all over the world, rebel movements rise at once.</p>
+    <p>You lead one of them. So does everyone else on the map. Every movement fights to free the world, and every one of them wants to be the one who rules it afterwards.</p>
+    <p>Do not mistake the Directorate's weakness for defeat. It learns the same science you do. Within a few years it abandons its scattered outposts, regroups on its largest stronghold and strikes back at whoever stands alone. <b>The Directorate never negotiates.</b> It signs no peace, makes no alliances and answers no envoys. It can only be beaten.</p>
+    <button class="btn gold" onclick="document.getElementById('story').classList.add('hidden')">For freedom</button>
   </div>
 </div>
 
@@ -126,37 +165,31 @@
   <div class="endm how">
     <div class="etitle small">FIELD MANUAL</div>
     <ul>
-      <li><b>Pick your homeland</b> in the first 12 seconds by clicking any land. Your capital town is founded there.</li>
-      <li><b>Click</b> neutral land to expand into it with your send-% of reserves (slider, Shift+1-9, keys 6-9, or [ and ]).</li>
-      <li><b>Fronts:</b> click an enemy's border to send your send-% of reserves to that front. The line pushes toward the weaker side. Reinforce or withdraw in the <b>Fronts</b> panel (F). Troops left at home are only a thin militia.</li>
-      <li><b>Naval Invasion</b> (Decrees): click any coast to ship your send-% of reserves there.</li>
-      <li><b>Armies:</b> soldiers are counted in millions; tanks and aircraft in thousands.</li>
-      <li><b>Hover</b> any locked or greyed-out card to see why you can't buy it yet.</li>
-      <li><b>Scroll to zoom.</b> Zoomed out is a flat strategic map. Zoom in and the camera tilts down: mountains rise in 3D and you see tanks, aircraft and towns.</li>
-      <li><b>Money:</b> you start with tens of thousands and the world economy inflates all match, so expect millions, then billions. Towns pay income that grows every 40 seconds, captured towns are looted, and every enemy tile you take carries off part of their treasury. A fast blitz multiplies the plunder.</li>
-      <li><b>Towns are real cities</b> at their real locations. A town you build takes the name of the nearest real town.</li>
-      <li><b>Research</b> (T): Economy, Military, Navy, Shadow, Space Age and Far Future branches. Rows marked <b>CHOOSE ONE</b> are forks: picking one locks the others for the match.</li>
-      <li><b>Military fork:</b> Armored Divisions (tanks) are strong on plains and desert but weak in mountains, hills, forest and tundra. Mountain Rangers are strong in rough terrain. Air Power gives +35% attack anywhere, but an enemy with Flak Network cuts it to a penalty.</li>
-      <li><b>Navy:</b> Shipyards unlock Naval Bases on the coast. They pay trade income, their patrol fleets sink part of any enemy transport sailing nearby, and landings launched from them sail faster. Forks: Destroyers (sink more) or Merchant Marine (more trade), then Submarines or Marines. Battleships unlock Shore Bombardment.</li>
-      <li><b>Space Age</b> (needs Money Printer and Artillery): Rocketry turns nukes into ICBMs, then Spy Satellites, a Space Station or an Orbital Laser, Asteroid Mining and the Dyson Swarm. Each costs billions.</li>
-      <li><b>Bigger world:</b> a far more detailed map with room for up to 80 AI nations at once, from island chains and fjords to deserts, jungles and ice caps.</li>
-      <li><b>Weather</b> follows real climates and seasons: rain and monsoons bog down tanks, snow and blizzards slow growth, sandstorms and storms blunt attacks, fog and storms ground air power, heatwaves hurt desert income, and clear skies give a small boost. Zoom in to see it falling on that region.</li>
-      <li><b>Airstrike</b> (Decrees): pick a tile and jets bomb it after a short flight, killing troops, wrecking buildings and softening the ground for your next push.</li>
-      <li><b>The land remembers:</b> airstrikes, nukes and future weapons permanently crater and flatten the 3D terrain, even mountains.</li>
-      <li><b>Volcanoes</b> sit at real volcanic hotspots and erupt as random events. Bomb one and the ground around it collapses into the sea for good.</li>
-      <li><b>Nuclear winter:</b> every nuke darkens the sky worldwide, cutting growth and income for everyone until it slowly clears. Blast sites stay radioactive for a while.</li>
-      <li><b>Far Future</b> research (needs Spy Satellites, costs tens of billions to trillions): Noosphere Lattice, then forks between Helion Fusion Grid or Nanoforge Swarms, Graviton Lance (a terrain-gouging gravity beam) or Aegis Skyshield (immune to weather and nuclear winter), Chronoflux Logistics or Synthetic Legions, and finally the Genesis Terraformer, which raises new land from the sea.</li>
-      <li><b>Build hotkeys:</b> press <b>1</b> Town, <b>2</b> Fortress, <b>3</b> Bank, <b>4</b> Naval Base, <b>5</b> Air Defense, then click your land. Hold <b>Shift</b> to place several in a row, <b>Esc</b> to cancel. Every building lives in one Build tab (B).</li>
-      <li><b>Air Defense</b> sites shoot down incoming airstrikes and bombers over your land, and now and then an ICBM. Orbital weapons pass straight through.</li>
-      <li><b>Alliances:</b> AI nations tell you why they accept or refuse, and the right-click menu shows your odds first. Being strong, trusted and sharing an enemy helps; high infamy hurts.</li>
-      <li><b>Nuclear winter</b> dims and chills the world but nations stay readable in their own colors. Cold and northern countries suffer most: harvests fail and famine thins their population, while the tropics hold up better.</li>
-      <li><b>Smoother big games:</b> the simulation runs in the background so 80-nation matches stay responsive.</li>
-      <li><b>Right-click</b> an enemy town to bribe its governor. It costs money, takes time, and can be exposed. Unstable nations are cheaper to corrupt.</li>
-      <li>Win by ruling 55% of the world's land, or 35% while being 1.4x bigger than the next nation, or by being the last alliance standing.</li>
-      <li>Keys: <b>Space</b> capital · <b>T</b> research · <b>F</b> fronts · <b>D</b> decrees · <b>B</b> build · <b>G</b> budget · <b>1-5</b> quick build · <b>Shift+1-9</b>, <b>6-9</b> or <b>[ ]</b> troop send % · <b>M</b> music · <b>Esc</b> cancel.</li>
-      <li><b>National budget (G):</b> choose how much of your income goes to the government budget, then split it five ways. <b>Military</b> raises mobilization and troop growth, <b>Healthcare</b> speeds population growth and softens plagues and famine, <b>Infrastructure</b> grows your income and cheapens buildings, <b>Research &amp; Education</b> makes research cheaper over time, and <b>Police &amp; Intelligence</b> keeps you stable and hard to bribe, coup or split by rebels. Presets like War Footing or Welfare State set it in one click. Spending builds up slowly, so plan ahead.</li>
-      <li><b>Population</b> starts at real-world levels in 2020 and grows year by year like the real world. Your people fill the recruit pool that feeds your army, so a big, healthy nation fields a big army. Famine, war losses and nukes shrink it.</li>
-      <li><b>Climate:</b> the world has realistic climate zones (tropical, desert, Mediterranean, temperate, continental, subarctic, tundra and highland) that shape the local weather and seasons.</li>
+      <li><b>The awakening:</b> when the Directorate awakens, a 7-second alarm fills the screen. From then on it strikes back hard, and the projects that cripple it open.</li>
+      <li><b>The war:</b> the Sovereign Directorate holds every territory shown in <b>dark oxblood red with diagonal hatching</b>; its front line pulses red where it touches you. It is your main enemy. It is a country like any other: you take its land on a front, and every tile costs troops to clear its garrison. Early on it is hollow and easy to push back. After a few minutes it abandons its small, isolated pockets and digs into its biggest landmass, then strikes the weakest rebels one at a time, announced a few seconds ahead. A few years in it wakes up as a real power and strikes its neighbours one by one: movements that keep fighting each other get divided and conquered, while movements that ally and press it together can still bring it down. Reduced to scraps, it falls back to defending only, badly weakened. It never negotiates, so no peace or alliance with it is possible.</li>
+      <li><b>Field advisor:</b> at the start an advisor offers a short guided tour (the two ways to expand, science, cities, the budget and projects). Each lesson pays $50K to $120K, about $1.1M in all; skipping pays the full amount at once.</li>
+      <li><b>Rebel truce:</b> for the first 30 seconds no rebel movement can attack another, so everyone fights the Directorate.</li>
+      <li><b>Pick your homeland</b> in the first seconds by clicking any land. Your movement rises in the nearest real city.</li>
+      <li><b>Click</b> Directorate land to open a front against it with your send-% of reserves (slider, Shift+1-9, keys 6-9, or [ and ]). The stronger the Directorate gets, the more each tile costs.</li>
+      <li><b>Fronts:</b> click a rival movement's border to send troops to that front. When one side clearly outnumbers the other, the line moves fast. Reinforce or withdraw in the <b>Fronts</b> panel (F).</li>
+      <li><b>Push arrows:</b> click and drag from your own land near a border into enemy land to draw an arrow. It sends troops like a click and, for the next minute, focuses that front's advance along the arrow (a little faster, but the front takes the same ground overall, just aimed). Drag anywhere else to pan the map.</li>
+      <li><b>Game speed:</b> pause, 1×, 2× or 3× with the buttons next to the dock (solo only; disabled in multiplayer).</li>
+      <li><b>Calendar:</b> one month passes every second, so a match of 20-30 minutes spans several decades. The uprising starts in January 2000 and runs toward the 22nd century.</li>
+      <li><b>Science (T):</b> your people, cities and universities earn science points (🔬). Spend them to draw three discoveries from one shared pool of <b>Military Science</b> and <b>Society &amp; Integration</b>, and keep one. Early on a draw comes about every 30 seconds; each draw costs a little more. Repeatable discoveries give a fixed bonus each time (up to 10), and key discoveries are favored so you don't miss them. Six eras open with the calendar and with how many discoveries you hold, from the 2000s to the 22nd century. The Planning Bureau toggle (available from the start) lets science run on its own. Nuclear weapons sit several discoveries deep. Some discoveries are rival paths: taking one closes the others.</li>
+      <li><b>Cities (C):</b> you can't found new cities. Liberate them instead, then improve them. Click your city on the map or in the Cities list to build or upgrade improvements (Factories, Financial District, University, Barracks, Fortifications, Hospital, Civic Plaza, Air Defense, Naval Base, Rail Hub, Spaceport, Arcology), set a focus or rename it. Cities start at level 1-5 depending on their real population and grow up to level 10 as their people multiply. Each level holds one building level; a building goes up to level 3, each level giving about twice the benefit for three times the cost. You can downsize or demolish a building for a 25% refund. <b>Auto construction</b> is switched on or off at the top of the Cities tab: it puts a flat 25% of your taxes into a fund that builds the most useful legal building whenever it has saved enough.</li>
+      <li><b>Right-click</b> the map for special actions: naval invasions, airstrikes, betraying an ally, and the weapons science unlocks (shore bombardment, nuclear and orbital strikes).</li>
+      <li><b>Alliances and diplomacy</b> work between rebel movements as before. AI movements tell you why they accept or refuse.</li>
+      <li><b>National budget (G):</b> taxes are your income: population times prosperity times the tax rate (5% to 100%). <b>30% is the break-even point</b> for stability; lower taxes raise it, and above 30% it falls faster and faster. Stability touches everything: low stability cuts income, recruits, science and morale and causes desertion below 20, while high stability gives bonuses. <b>Prosperity</b> starts from each region's real wealth around 2001 (GDP per person), so rich regions start richer, and poorer ones catch up in stable times. The <b>Reserves</b> slider sets how much of your taxes goes to your treasury (at most 75% while auto construction is on); the rest funds three ministries: Defense &amp; Security, Health &amp; Welfare, and Science &amp; Industry.</li>
+      <li><b>Scroll to zoom.</b> Zoom in and the camera tilts: mountains rise in 3D and you see your cities, rail lines, trains, factories and armies.</li>
+      <li><b>Weather, climate, volcanoes, plagues and nuclear winter</b> still shape the world. Airstrikes and super-weapons scar the land for good.</li>
+      <li><b>Victory:</b> rule 85% of the world's land, alone or together with your allies (an alliance that holds 85% wins together). The Directorate wins if, after it has consolidated and woken up, it takes back 85% of the world, or if every movement falls.</li>
+      <li><b>Grand Projects (P):</b> where money goes in the mid and late game, split into Civilian and Military. Hover a project to read what it does; tick <b>auto</b> on the Sovereign Wealth Fund, Foreign Legion, Missile Arsenal or Missile Defense Shield to have it bought whenever it costs no more than half your treasury. Each can be bought at most once a year. Civilian: Megacity Charters (cities past level 10, up to 20), New City Charters (very expensive), the five-stage Grand Capital, a Sovereign Wealth Fund and the Space Elevator. Military: Foreign Legion, Missile Arsenal, Restore Nuclear Capability, Nuclear Silo Network, Missile Defense Shield, Orbital Weapons Platform, and two strikes on the Directorate itself (Decapitation Campaign and Grid Blackout) that open the moment it awakens and weaken it for every movement. Restore Nuclear Capability and the Missile Defense Shield are available from the start.</li>
+      <li><b>Camera:</b> WASD or the arrow keys pan the map, Q and E zoom, the mouse wheel zooms too.</li>
+      <li><b>Nuclear weapons:</b> buy <b>Restore Nuclear Capability</b> in Grand Projects. It is affordable early, digs three silos at once and opens <b>Nuclear Command</b> (N). Its card then becomes the <b>Enrichment Complex</b>: the first one opens 3 plants in your biggest cities, each repeat adds 1 more, and every plant adds 1% to the next warhead each month. In Nuclear Command pick targets and a doctrine, then fire a <b>single warhead</b> or a <b>salvo</b>. Missiles take longer the farther they fly, and when warheads come at you a pop-up lets you retaliate. You get a notice when nuclear projects become affordable.</li>
+      <li><b>Missile defense:</b> ordinary air defense barely touches a warhead. The Missile Defense Shield project stocks interceptors that rise against warheads in mid-course. A thin shield leaks and a big salvo empties it; a deep, well-funded shield stops nukes reliably.</li>
+      <li><b>Crisis Management Agency:</b> handle 5 disasters yourself and it takes over disaster response automatically, with a short notice when it starts.</li>
+      <li><b>Disasters:</b> every nation is hit about every two years, and the kind follows geography: earthquakes in mountain belts, hurricanes on tropical coasts, wildfires in forests, floods on the plains, droughts in dry lands. Every few years a pandemic jumps from nation to nation. Pay to respond, or suffer the full damage.</li>
+      <li>Keys: <b>Space</b> fly to capital · <b>T</b> science · <b>1-4</b> pick a discovery · <b>C</b> cities · <b>P</b> projects · <b>N</b> Nuclear Command · <b>G</b> budget · <b>F</b> fronts · <b>Shift+1-9</b>, <b>6-9</b> or <b>[ ]</b> send % · <b>M</b> music · <b>Esc</b> close.</li>
     </ul>
     <button class="btn gold" onclick="document.getElementById('how').classList.add('hidden')">Got it</button>
   </div>

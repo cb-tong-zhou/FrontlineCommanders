@@ -1,4 +1,4 @@
-// Frontline Commanders room server: serves the static client and runs authoritative games per room.
+// In the name of Freedom room server: serves the static client and runs authoritative games per room.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -126,4 +126,4 @@ wss.on('connection', ws => {
   });
 });
 
-server.listen(PORT, () => console.log(`Frontline Commanders on http://localhost:${PORT}`));
+server.listen(PORT, () => console.log(`In the name of Freedom on http://localhost:${PORT}`));

@@ -6,7 +6,9 @@ export function b64ToI16(s) { const bin = atob(s); const u8 = new Uint8Array(bin
 // The sim runs in a Web Worker when possible (sim-worker.js; the offline build injects its source as
 // window.FC_WORKER_SRC and we start it from a Blob URL). If no worker can be made it runs right here as before.
 export class LocalTransport {
-  constructor(h) { this.h = h; this.worker = null; this.game = undefined; this._evals = new Map(); this._eid = 0; }
+  constructor(h) { this.h = h; this.worker = null; this.game = undefined; this._evals = new Map(); this._eid = 0; this.speed = 1; }
+  // solo games only: 0 pauses, 1 is normal speed (multiplayer will not offer this)
+  setSpeed(v) { this.speed = Math.max(0, Math.min(4, +v || 0)); if (this.worker) this.worker.postMessage({ t: 'speed', v: this.speed }); }
   makeWorker() {
     if (typeof Worker === 'undefined' || (typeof location !== 'undefined' && /[?&]noworker\b/.test(location.search))) return null;
     try {
@@ -45,7 +47,7 @@ export class LocalTransport {
     this.h.onSnap(g.snapshot(), this.me);
     let last = performance.now(), acc = 0;
     this.timer = setInterval(() => {
-      const now = performance.now(); acc += Math.min(1000, now - last); last = now;
+      const now = performance.now(); acc += Math.min(1000, now - last) * this.speed; last = now;
       while (acc >= TICK_MS) { acc -= TICK_MS; g.step(); this.h.onDelta(g.delta()); }
     }, 25);
   }

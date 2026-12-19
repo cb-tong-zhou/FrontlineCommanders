@@ -5,6 +5,7 @@ import { GLMap, HEIGHT_SCALE } from './gl.js';
 import * as SIM from './sim.js';
 import { WEATHER } from './weather.js';
 import { LAT_TOP, DEG } from './map-data.js';
+import { installCityArt } from './cityart.js';
 // people per troop unit shown on the map (the sim exports it; fall back if an older sim is loaded)
 const soldiers = n => n * (SIM.SOLDIERS || 400);
 
@@ -327,6 +328,30 @@ export class Renderer {
     const peak = clamp(Math.hypot(x1 - x0, y1 - y0) * 0.35, 12, 25);
     this.missiles.push({ owner, x0, y0, x1, y1, x: x0, y: y0, h: 0, peak, t: 0, dur: Math.max(0.3, ms / 1000), ang: Math.atan2(y1 - y0, x1 - x0) });
   }
+  // a nuclear ICBM: a tall ballistic arc the whole world can watch, with its target marked on the ground
+  icbm(owner, fromTile, toTile, ms, threat) {
+    const [x1, y1] = this.wxy(toTile);
+    let [x0, y0] = fromTile >= 0 ? this.wxy(fromTile) : [x1 - 60, y1 + 40]; x0 = this.nearX(x0, x1);
+    const peak = clamp(Math.hypot(x1 - x0, y1 - y0) * 0.22, 14, 70);
+    this.missiles.push({ owner, x0, y0, x1, y1, x: x0, y: y0, h: 0, peak, t: 0, dur: Math.max(0.3, ms / 1000), ang: Math.atan2(y1 - y0, x1 - x0), nuke: true, threat: !!threat });
+  }
+  // missile defense: interceptors streak up from the defender's land toward the warhead; a hit is a bright airburst
+  abmFx(defTiles, toTile, hit, shots) {
+    const [tx, ty] = this.wxy(toTile);
+    const m = this.missiles.find(q => q.nuke && !q.done && Math.abs(q.x1 - this.nearX(tx, q.x1)) < 0.6 && Math.abs(q.y1 - ty) < 0.6);
+    const hx = m ? m.x : tx, hy = m ? m.y : ty, hh = m ? m.h : 20;
+    for (let k = 0; k < shots; k++) {
+      const src = defTiles.length ? defTiles[k % defTiles.length] : toTile; let [x0, y0] = this.wxy(src); x0 = this.nearX(x0, hx);
+      this.missiles.push({ owner: -2, x0, y0, x1: hx, y1: hy, x: x0, y: y0, h: 0, peak: hh * 0.6, t: 0, dur: 0.7 + k * 0.15, ang: Math.atan2(hy - y0, hx - x0), abm: true, hEnd: hh });
+    }
+    if (hit && m) {
+      setTimeout(() => {
+        m.done = true; this.flash(0.25);
+        for (let k = 0; k < 40; k++) { const a = Math.random() * 6.283, sp = Math.random() * 2; this.particles.push({ x: m.x, y: m.y, h: m.h, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, vh: (Math.random() - 0.3) * 2, life: 1, decay: 0.9, color: Math.random() < 0.5 ? '#ffffff' : '#9fd3ff', size: 0.3 + Math.random() * 0.4, kind: 'spark' }); }
+        this.smoke(m.x, m.y, m.h, 6, 0.2, 0.9, 0.8, 2);
+      }, 800);
+    }
+  }
   // a transport hit at sea: water column, white splash ring, oily smoke
   sinkFx(i) {
     const [x, y] = this.wxy(i);
@@ -408,6 +433,11 @@ export class Renderer {
         for (let k = 0; k < 25; k++) { const a = R() * 6.283, d = R() * 5; this.fires.push({ x: x + Math.cos(a) * d, y: y + Math.sin(a) * d, until: now + 8000 + R() * 10000 }); }
         break;
       }
+      case 'flood': {
+        for (let k = 0; k < 3; k++) setTimeout(() => this.rings.push({ x, y, r: 0, max: 8 + k * 2, color: '#4a8fd6', life: 1, speed: 1.2, width: 5 }), k * 400);
+        for (let k = 0; k < 30; k++) { const a = R() * 6.283, d = R() * 7; setTimeout(() => this.puff(x + Math.cos(a) * d, y + Math.sin(a) * d, 0.05, '#5b8fc4', 0.9 + R() * 0.6, 0, 0, 0.2, 0.4, 0.5), R() * 1500); }
+        break;
+      }
       case 'hurricane': {
         for (let k = 0; k < 160; k++) {
           const rad = 1 + R() * 11, ang = R() * 6.283;
@@ -454,6 +484,28 @@ export class Renderer {
     g.addColorStop(0.85, `rgba(${(c[0] * 0.8) | 0},${(c[1] * 0.8) | 0},${(c[2] * 0.8) | 0},${a * 0.6})`);
     g.addColorStop(1, `rgba(${(c[0] * 0.7) | 0},${(c[1] * 0.7) | 0},${(c[2] * 0.7) | 0},0)`);
     ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, sy, rad, 0, 6.283); ctx.fill();
+  }
+  // a bold campaign arrow drawn along the ground from (ax,ay) to (bx,by); preview = being drawn right now
+  drawPushArrow(ctx, P, ax, ay, bx, by, time, preview, ok = true) {
+    bx = this.nearX(bx, ax);
+    const L = Math.hypot(bx - ax, by - ay); if (L < 0.8) return;
+    const n = Math.max(6, Math.min(40, Math.ceil(L / 2))), pts = [];
+    for (let k = 0; k <= n; k++) { const t = k / n, p = P(ax + (bx - ax) * t, ay + (by - ay) * t, 0.3); if (p) pts.push(p); }
+    if (pts.length < 2) return;
+    const end = pts[pts.length - 1], pre = pts[Math.max(0, pts.length - 3)];
+    let ux = end[0] - pre[0], uy = end[1] - pre[1]; const ul = Math.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
+    const w = clamp(end[2] * 1.8, 7, 18), head = w * 2.4;
+    const col = !ok ? '150,150,150' : preview ? '255,214,74' : '255,92,60';
+    ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const tip = [end[0] - ux * head * 0.9, end[1] - uy * head * 0.9];
+    const body = () => { ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (let k = 1; k < pts.length - 1; k++) ctx.lineTo(pts[k][0], pts[k][1]); ctx.lineTo(tip[0], tip[1]); };
+    ctx.strokeStyle = 'rgba(0,0,0,.55)'; ctx.lineWidth = w + 4; body(); ctx.stroke();
+    ctx.strokeStyle = `rgba(${col},${preview ? 0.9 : 0.75})`; ctx.lineWidth = w; if (preview) ctx.setLineDash([w * 1.6, w * 0.9]); else ctx.setLineDash([]);
+    ctx.lineDashOffset = -time * 30; body(); ctx.stroke(); ctx.setLineDash([]);
+    const nx = -uy, ny = ux;
+    ctx.beginPath(); ctx.moveTo(end[0] + ux * 2, end[1] + uy * 2); ctx.lineTo(tip[0] + nx * head * 0.75, tip[1] + ny * head * 0.75); ctx.lineTo(tip[0] - nx * head * 0.75, tip[1] - ny * head * 0.75); ctx.closePath();
+    ctx.fillStyle = `rgba(${col},.95)`; ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 2; ctx.fill(); ctx.stroke();
+    ctx.restore();
   }
   // HOI4-style front overlay: unit counters at the line, a contested glow, and push arrows
   drawFronts(ctx, P, time) {
@@ -838,7 +890,7 @@ export class Renderer {
     for (const m of this.missiles) {
       m.t += dt; const k = Math.min(1, m.t / m.dur);
       const px = m.x, py = m.y, ph = m.h;
-      m.x = m.x0 + (m.x1 - m.x0) * k; m.y = m.y0 + (m.y1 - m.y0) * k; m.h = 4 * m.peak * k * (1 - k);
+      m.x = m.x0 + (m.x1 - m.x0) * k; m.y = m.y0 + (m.y1 - m.y0) * k; m.h = m.abm ? m.hEnd * Math.sqrt(k) : 4 * m.peak * k * (1 - k);
       m.dx = m.x - px; m.dy = m.y - py; m.dh = m.h - ph;
       if (Math.random() < 0.9) this.particles.push({ x: px, y: py, h: ph, vx: 0, vy: 0, vh: 0.05, life: 1, decay: 0.45, color: 0.85, size: 0.35, kind: 'smoke' });
       if (k >= 1) m.done = true;
@@ -948,8 +1000,24 @@ export class Renderer {
     }
   }
 
-  drawBuilding(ctx, p, b, col, det, tilt) {
+  drawBuilding(ctx, p, b, col, det, tilt, i = 0) {
     const [x, y, k] = p;
+    if (b.type === 'city') {
+      // smooth crossfade between the strategic marker and the 3D city (no hard switch, no per-frame randomness)
+      const iconA = 1 - sstep(0.08, 0.26, det), cityA = sstep(0.06, 0.22, det);
+      const s = clamp(k * 2.7, 8, 150);
+      if (cityA > 0.01) this.drawCity(ctx, x, y, s, b, col, tilt, i, cityA);
+      if (iconA > 0.01) this.drawCityIcon(ctx, x, y, b, col, iconA);
+      const la = sstep(0.38, 0.6, det);
+      if (la > 0.01 && b.name) {
+        ctx.globalAlpha = la;
+        ctx.font = `600 ${clamp(s * 0.22, 10, 15)}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.65)'; ctx.fillStyle = col ? '#fff' : '#d9d0ec';
+        const label = `${b.name}  ${'★'.repeat(Math.min(5, Math.ceil(b.lvl / 2.4)))}`;
+        ctx.strokeText(label, x, y + s * 0.5 + 8); ctx.fillText(label, x, y + s * 0.5 + 8);
+        ctx.globalAlpha = 1;
+      }
+      return;
+    }
     if (det < 0.15) {
       const r = b.type === 'city' ? clamp(2 + b.lvl * 0.35, 2, 6) : 2.5;
       ctx.fillStyle = col ? rgb(col, 1) : '#bfbab0'; ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 1;
@@ -1651,7 +1719,7 @@ export class Renderer {
       for (const [i, b] of st.buildings) {
         const [x, y] = this.wxy(i); if (!this.inView(x, y)) continue; const p = P(x, y, 0); if (!onScreen(p)) continue;
         const col = b.owner >= 0 ? st.players[b.owner]?.color : null;
-        list.push({ y: p[1], f: () => this.drawBuilding(ctx, p, b, col, det, c.tilt) });
+        list.push({ y: p[1], f: () => this.drawBuilding(ctx, p, b, col, det, c.tilt, i) });
       }
       list.sort((a, b) => a.y - b.y); for (const d of list) d.f();
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -1711,6 +1779,8 @@ export class Renderer {
     const onScreen = p => p && p[0] > -80 && p[0] < this.vw + 80 && p[1] > -80 && p[1] < this.vh + 80;
     if (st) {
       const drawList = [];
+      this.drawRails(ctx, P, det, time, drawList);
+      this.drawProps(ctx, P, det, time, drawList);
       if (st.scorched.size && det > 0.2) for (const i of st.scorched) {
         if (Math.random() < 0.85) continue; const [x, y] = this.wxy(i); if (!this.inView(x, y)) continue;
         this.particles.push({ x: x + Math.random() - 0.5, y: y + Math.random() - 0.5, h: 0, vx: 0, vy: 0, vh: 0.5, life: 1, decay: 2.5, color: Math.random() < 0.5 ? '#ff7a1a' : '#ffc04a', size: 0.3, kind: 'spark' });
@@ -1718,7 +1788,7 @@ export class Renderer {
       for (const [i, b] of st.buildings) {
         const [x, y] = this.wxy(i); if (!this.inView(x, y)) continue; const p = P(x, y, 0); if (!onScreen(p)) continue;
         const col = b.owner >= 0 ? st.players[b.owner]?.color : null;
-        drawList.push({ y: p[1], f: () => this.drawBuilding(ctx, p, b, col, det, c.tilt) });
+        drawList.push({ y: p[1], f: () => this.drawBuilding(ctx, p, b, col, det, c.tilt, i) });
         if (b.type === 'port' && det > 0.1 && col) {
           const wtr = this.waterNear(i); if (wtr < 0) continue;
           const [wx, wy] = this.wxy(wtr);
@@ -1767,6 +1837,7 @@ export class Renderer {
       drawList.sort((a, b) => a.y - b.y);
       for (const d of drawList) d.f();
       this.drawFronts(ctx, P, time);
+      this.drawRegimeOps(ctx, P, time);
       this.drawAACoverage(ctx, P);
       for (const r of this.rings) {
         if (r.r <= 0 || !this.boxInView(r.x - r.r, r.y - r.r, r.x + r.r, r.y + r.r)) continue;
@@ -1807,11 +1878,41 @@ export class Renderer {
         this.drawPlane(ctx, p[0], p[1], s, ang, col, a.big);
         if (a.big && Math.random() < 0.5) this.particles.push({ x: a.x - Math.cos(a.ang) * 1.5, y: a.y - Math.sin(a.ang) * 1.5, h: a.h, vx: 0, vy: 0, vh: 0, life: 1, decay: 0.8, color: 0.9, size: 0.25, kind: 'smoke' });
       }
+      // ICBM trajectories: the whole arc dashed, the flown part glowing, a pulsing reticle and countdown on the target
+      for (const m of this.missiles) {
+        if (!m.nuke) continue;
+        const k0 = Math.min(1, m.t / m.dur), n = 48, pts = [];
+        for (let j = 0; j <= n; j++) { const k = j / n, q = P(m.x0 + (m.x1 - m.x0) * k, m.y0 + (m.y1 - m.y0) * k, 4 * m.peak * k * (1 - k)); pts.push(q); }
+        const rgbc = m.threat ? '255,70,60' : (st.players[m.owner]?.color || [255, 200, 80]).map(v => v | 0).join(',');
+        ctx.save(); ctx.lineCap = 'round';
+        ctx.setLineDash([8, 7]); ctx.lineDashOffset = -time * 40; ctx.strokeStyle = `rgba(${rgbc},.6)`; ctx.lineWidth = 2.2;
+        ctx.beginPath(); let on = false; for (let j = Math.floor(k0 * n); j <= n; j++) { const q = pts[j]; if (!q) { on = false; continue; } if (on) ctx.lineTo(q[0], q[1]); else { ctx.moveTo(q[0], q[1]); on = true; } } ctx.stroke(); ctx.setLineDash([]);
+        for (const [w, a] of [[7, 0.18], [3.2, 0.55], [1.4, 0.95]]) {
+          ctx.strokeStyle = w > 3 ? `rgba(${rgbc},${a})` : `rgba(255,245,220,${a})`; ctx.lineWidth = w;
+          ctx.beginPath(); on = false; const end = Math.floor(k0 * n);
+          for (let j = Math.max(0, end - 30); j <= end; j++) { const q = pts[j]; if (!q) { on = false; continue; } if (on) ctx.lineTo(q[0], q[1]); else { ctx.moveTo(q[0], q[1]); on = true; } }
+          const hd = P(m.x, m.y, m.h); if (hd && on) ctx.lineTo(hd[0], hd[1]); ctx.stroke();
+        }
+        const g = P(m.x1, m.y1, 0);
+        if (g) {
+          const left = Math.max(0, m.dur - m.t), pulse = 0.5 + 0.5 * Math.sin(time * (left < 3 ? 14 : 6)), R0 = clamp(g[2] * 10, 16, 90);
+          ctx.strokeStyle = `rgba(${rgbc},${0.5 + pulse * 0.5})`; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(g[0], g[1], R0, 0, 6.283); ctx.stroke();
+          ctx.beginPath(); ctx.arc(g[0], g[1], R0 * (0.35 + 0.15 * pulse), 0, 6.283); ctx.stroke();
+          ctx.beginPath(); for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { ctx.moveTo(g[0] + dx * R0 * 0.6, g[1] + dy * R0 * 0.6); ctx.lineTo(g[0] + dx * R0 * 1.25, g[1] + dy * R0 * 1.25); } ctx.stroke();
+          ctx.font = '700 13px Oswald,sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.75)';
+          const txt = `☢ ${left.toFixed(1)}s`; ctx.strokeText(txt, g[0], g[1] - R0 - 10); ctx.fillStyle = `rgb(${rgbc})`; ctx.fillText(txt, g[0], g[1] - R0 - 10);
+          ctx.textBaseline = 'alphabetic';
+        }
+        const hd = P(m.x, m.y, m.h);
+        if (hd) { const gl = ctx.createRadialGradient(hd[0], hd[1], 0, hd[0], hd[1], 16); gl.addColorStop(0, 'rgba(255,255,235,1)'); gl.addColorStop(0.35, `rgba(${rgbc},.8)`); gl.addColorStop(1, `rgba(${rgbc},0)`); ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(hd[0], hd[1], 16, 0, 6.283); ctx.fill(); }
+        ctx.restore();
+      }
       for (const m of this.missiles) {
         const p = P(m.x, m.y, m.h); if (!onScreen(p)) continue;
         const q = P(m.x + (m.dx || 0) * 4, m.y + (m.dy || 0) * 4, m.h + (m.dh || 0) * 4);
         const ang = q ? Math.atan2(q[1] - p[1], q[0] - p[0]) : m.ang;
-        const s = clamp(p[2] * 1.6, 8, 60), col = st.players[m.owner]?.color || [220, 220, 220];
+        const s = clamp(p[2] * (m.nuke ? 2.2 : m.abm ? 0.9 : 1.6), m.nuke ? 12 : m.abm ? 5 : 8, 70), col = m.abm ? [140, 210, 255] : st.players[m.owner]?.color || [220, 220, 220];
         ctx.save(); ctx.translate(p[0], p[1]); ctx.rotate(ang);
         const fl = ctx.createRadialGradient(-s * 0.55, 0, 0, -s * 0.55, 0, s * 0.45); fl.addColorStop(0, 'rgba(255,255,220,1)'); fl.addColorStop(0.4, 'rgba(255,170,60,.9)'); fl.addColorStop(1, 'rgba(255,90,20,0)');
         ctx.fillStyle = fl; ctx.beginPath(); ctx.ellipse(-s * 0.7, 0, s * 0.45 * (0.8 + Math.random() * 0.4), s * 0.14, 0, 0, 6.283); ctx.fill();
@@ -1854,6 +1955,18 @@ export class Renderer {
         }
         ctx.textBaseline = 'alphabetic';
       }
+      // drag-to-push arrows: my active thrusts, plus the one being drawn
+      for (const f of st.fronts || []) {
+        const mine = f[1] === this.myId ? f[9] : f[2] === this.myId ? f[10] : 0;
+        if (mine) this.drawPushArrow(ctx, P, mine[0] + 0.5, mine[1] + 0.5, mine[2] + 0.5, mine[3] + 0.5, time, false);
+      }
+      // my nuclear silos
+      if (this.silos?.length) {
+        ctx.font = `${Math.round(clamp(10 + this.detail * 12, 12, 22))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        for (const i of this.silos) { const [x, y] = this.wxy(i); if (!this.inView(x, y)) continue; const q = P(x, y, 0.4); if (!q) continue; ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.beginPath(); ctx.arc(q[0], q[1], 11, 0, 6.283); ctx.fill(); ctx.fillText('☢️', q[0], q[1]); }
+        ctx.textBaseline = 'alphabetic';
+      }
+      if (this.pushPreview) { const q = this.pushPreview; this.drawPushArrow(ctx, P, q.ax, q.ay, q.bx, q.by, time, true, q.ok); }
       if (this.hover >= 0) {
         const [x, y] = this.wxy(this.hover);
         const r = this.aimRadius || 1.2; ctx.strokeStyle = this.aimRadius ? 'rgba(255,60,60,.95)' : 'rgba(255,255,255,.85)'; ctx.lineWidth = this.aimRadius ? 2.5 : 1.5;
@@ -1934,3 +2047,4 @@ export function fmt(n) {
   if (a >= 1e4) return (n / 1e3).toFixed(1) + 'K';
   return n.toLocaleString('en-US');
 }
+installCityArt(Renderer);
